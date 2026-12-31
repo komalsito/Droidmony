@@ -51,8 +51,77 @@ static bool mixer_ioctl(u64 fd,u32 cmd,u64 arg,i64&r){ if(((cmd>>8)&255)!=0x55||
     case 0xc1105511:{ u32 k=which(); if(k>=GAINS){ r=-ENOENT; return true; } memset(w,0,272); name(w,k); w[16]=2; w[17]=3; w[18]=1; w[19]=~0u; ((i64*)w)[11]=255; ((i64*)w)[12]=1; return true; } // a number that can be read and written, 0 to 255
     case 0xc4c85512: case 0xc4c85513:{ u32 k=which(); if(k>=GAINS){ r=-ENOENT; return true; } name(w,k); r=sc(cmd&1?68:N_pread,fd,arg+72,8,k*8); r=r==8?cmd&1:-EINVAL; return true; } } r=-ENOTTY; return true; }
 bool dev_yes(u64 fd){ return is_memfd_named(fd,"/memfd:code_sign"); }
+bool dev_hvgr(u64 fd){ return is_memfd_named(fd,"/dev/hvgr"); }
+// HarmonyOS 6/7 gralloc uses /dev/dma_heap/* (often with Huawei owner_id bits in heap_flags);
+// EMUI 15 / HarmonyOS 4.x 5.10 kernels expose /dev/ion instead of /dev/dma_heap.
+static u64 ion_uncached;
+void dev_ion_mark(u64 fd,bool uncached){
+  if(fd>=64)return;
+  u64 b=1ul<<fd;
+  if(uncached)__atomic_fetch_or(&ion_uncached,b,__ATOMIC_RELEASE);
+  else __atomic_fetch_and(&ion_uncached,~b,__ATOMIC_RELEASE);
+}
+static bool dma_heap_ioctl(u64 fd,u32 cmd,u64 arg,i64&r){
+  if(cmd!=0xc0184800u||arg<4096)return false;
+  struct DmaHeapAlloc{ u64 len; u32 fd,fd_flags; u64 heap_flags; };
+  static_assert(sizeof(DmaHeapAlloc)==24);
+  if(is_memfd_named(fd,"/dev/ion")){
+    struct IonHeap{ char name[32]; u32 type,id,rsv[3]; };
+    struct IonQuery{ u32 cnt,rsv0; u64 heaps; u32 rsv1,rsv2; };
+    struct IonAlloc{ u64 len; u32 mask,flags,fd,unused; };
+    static_assert(sizeof(IonHeap)==52&&sizeof(IonQuery)==24&&sizeof(IonAlloc)==24);
+    static u32 ion_mask;
+    u32 mask=__atomic_load_n(&ion_mask,__ATOMIC_ACQUIRE);
+    if(!mask){
+      IonHeap hs[32]={}; IonQuery q={32,0,(u64)hs,0,0};
+      i64 qr=sc(N_ioctl,fd,0xc0184908u,(u64)&q);
+      if(!qr){
+        u32 n=q.cnt<32?q.cnt:32;
+        for(u32 i=0;i<n;i++)if(hs[i].id<32&&eq(hs[i].name,"system")){ mask=1u<<hs[i].id; break; }
+        if(!mask)for(u32 i=0;i<n;i++)if(hs[i].id<32&&hs[i].type==0){ mask=1u<<hs[i].id; break; }
+        static u32 logged;
+        if(!__atomic_exchange_n(&logged,1,__ATOMIC_RELAXED)){
+          say("msh: ion heaps cnt=%d mask=%x\n",(u64)q.cnt,(u64)mask);
+          for(u32 i=0;i<n&&i<8;i++){ hs[i].name[31]=0; say("msh: ion heap[%d] name=%s type=%d id=%d\n",(u64)i,hs[i].name,(u64)hs[i].type,(u64)hs[i].id); }
+        }
+      } else {
+        static u32 logged;
+        if(!__atomic_exchange_n(&logged,1,__ATOMIC_RELAXED))say("msh: ion query failed = %d\n",qr);
+      }
+      if(!mask)mask=1u; // ION_HEAP_SYSTEM fallback
+      __atomic_store_n(&ion_mask,mask,__ATOMIC_RELEASE);
+    }
+    DmaHeapAlloc req; memcpy(&req,(const void*)arg,sizeof req);
+    if(!req.len||req.len>(~0ul-4095ul)){ r=-EINVAL; return true; }
+    u64 len=(req.len+4095ul)&~4095ul;
+    bool unc=fd<64&&((__atomic_load_n(&ion_uncached,__ATOMIC_ACQUIRE)>>fd)&1ul);
+    IonAlloc ia={len,mask,unc?0u:1u,0,0};
+    i64 ret=sc(N_ioctl,fd,0xc0184900u,(u64)&ia);
+    if(ret<0){
+      static u32 ne;
+      if(__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<8)say("msh: ion alloc len=%x mask=%x fl=%x = %d\n",len,(u64)mask,(u64)ia.flags,ret);
+      r=ret; return true;
+    }
+    if(!(req.fd_flags&02000000))sc(25,ia.fd,2,0); // ion_alloc sets O_CLOEXEC; clear only if caller omitted it
+    req.fd=ia.fd; memcpy((void*)arg,&req,sizeof req);
+    r=0; return true;
+  }
+  if(is_memfd_named(fd,"/dev/dma_heap/")){
+    DmaHeapAlloc req; memcpy(&req,(const void*)arg,sizeof req);
+    if(!req.heap_flags)return false;
+    i64 ret=sc(N_ioctl,fd,cmd,arg);
+    if(ret==-EINVAL){
+      req.heap_flags=0;
+      ret=sc(N_ioctl,fd,cmd,(u64)&req);
+      if(!ret)memcpy((void*)arg,&req,sizeof req);
+    }
+    r=ret; return true;
+  }
+  return false;
+}
 bool skip_dma_buf_names;
 bool dev_ioctl(u64 fd,u32 cmd,u64 arg,i64&r){
+  if(dma_heap_ioctl(fd,cmd,arg,r))return true;
   // Some 4.19 backports (OnePlus 6, 2f73795de38e) take name_lock twice in
   // dma_buf_set_name. Ignore both sizes of this optional label, never SYNC.
   if(skip_dma_buf_names&&(cmd==0x40046201||cmd==0x40086201)){ r=0; return true; }

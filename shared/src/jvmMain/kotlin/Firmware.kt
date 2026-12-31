@@ -314,16 +314,21 @@ object Firmware {
      * so that a file a later version no longer brings gives its place back, and changes are always made to the firmware's own text. A file the user has changed stays as it is; the new one becomes its original (`edited`).
      * Folders that are links to another container's are left to that one.
      */
-    fun overlay(dir: File, kind: String, edited: File?, first: Boolean, ear: Upgrade.Ear = Upgrade.Ear { _, _, _ -> }, mine: () -> InputStream) {
+    /** Droidmony's Mesa/Vulkan/GLES/OpenCL overlay files; skipped on native HVGR hosts so the firmware's own Maleoon driver stays intact. */
+    private fun gpuOverlay(p: String) = p.startsWith("vendor/etc/vulkan/icd.d/") ||
+        (p.startsWith("vendor/lib64/passthrough/") || p.startsWith("vendor/lib64/chipsetsdk/")) &&
+        p.substringAfterLast('/').let { it.startsWith("vulkan.") || it.startsWith("libEGL_impl") || it.startsWith("libGLESv") || it.startsWith("libOpenCL_impl") || it.startsWith("libgallium") }
+
+    fun overlay(dir: File, kind: String, edited: File?, first: Boolean, ear: Upgrade.Ear = Upgrade.Ear { _, _, _ -> }, nativeHvgr: Boolean = false, mine: () -> InputStream) {
         val root = File(dir, "root"); val list = File(dir, "laid"); val aside = File(dir, "original"); val tops = listOf("root", if (kind == "pc") "pc" else "phone") /* a tablet gets the phone's */; val was = if (list.isFile) list.readLines().filter { it.isNotEmpty() }.toSet() else emptySet(); val sure = first || list.isFile // else it is not known which files are the firmware's
         fun way(p: String): File? { val w = p.split('/'); var f = root; for (x in w.dropLast(1)) { f = File(f, x); if (java.nio.file.Files.isSymbolicLink(f.toPath())) return null }; val e = edited?.let { File(it, p) }; return if (e != null && e.isFile) e else below(root, p) }
         fun away(p: String, copy: Boolean) { val o = File(aside, p); val f = way(p) ?: return; if (there(o) || !there(f)) return; o.parentFile.mkdirs(); if (copy || !f.path.startsWith(root.path + "/")) put(o, f.canExecute()) { x -> f.inputStream().use { it.copyTo(x) } } else java.nio.file.Files.move(f.toPath(), o.toPath()) }
         fun save(l: Set<String>) { put(list, false) { o -> o.write(l.sorted().joinToString("") { "$it\n" }.toByteArray()) } }
         val now = LinkedHashSet<String>(); val numbers = HashMap<String, String>()
-        mine().use { walk(it) { e, body -> val top = e.name.substringBefore('/'); val p = e.name.substringAfter('/', ""); if (p.isNotEmpty() && e.kind != '5') { if (top in tops) now += p; if (top == "numbers") numbers[p] = String(body.readBytes()) } } }
+        mine().use { walk(it) { e, body -> val top = e.name.substringBefore('/'); val p = e.name.substringAfter('/', ""); if (p.isNotEmpty() && e.kind != '5') { if (top in tops && !(nativeHvgr && gpuOverlay(p))) now += p; if (top == "numbers") numbers[p] = String(body.readBytes()) } } }
         val hosts = "vendor/etc/init.msh.cfg"; val before = if (sure) null else way(hosts)?.let { if (it.isFile) it.readText() else null }
         ear.at(Upgrade.Part.KEEP, 0, 0); if (sure) for (p in now) if (p !in was) away(p, false)
-        save(was + now); var n = 0; for (t in tops) mine().use { lay(it, t, root) { p -> if (p in now) ear.at(Upgrade.Part.FILES, minOf(++n, now.size), now.size); way(p) } }; ear.at(Upgrade.Part.LIBRARY, 0, 0)
+        save(was + now); var n = 0; for (t in tops) mine().use { lay(it, t, root) { p -> if (nativeHvgr && gpuOverlay(p)) null else { if (p in now) ear.at(Upgrade.Part.FILES, minOf(++n, now.size), now.size); way(p) } } }; ear.at(Upgrade.Part.LIBRARY, 0, 0)
         // HUAWEI's names for camera settings of its own. The Mate X7's are built for SVE, which few Android phones have: every program that lists the cameras ends there, the home screen first. Without the file they go on without these names
         val names = "vendor/lib64/passthrough/libcamera_vendor_tag_service_1.0.z.so"; if (sure) (File(aside, names).takeIf { it.isFile } ?: way(names)?.takeIf { it.isFile && it.path.startsWith(root.path + "/") })?.let { if (sve(it.readBytes())) { now += names; save(now + was); away(names, false) } }
         // Only the window managers' motion plugin. Other clients still get the firmware's motion agent. A tablet needs it too: it stays on its side, whatever the phone's sensors say.
@@ -341,6 +346,13 @@ object Firmware {
         }
         // the loader takes every driver the folder names: those for HUAWEI's GPUs are put aside, whatever number they have. One of a former run is in `aside` already
         val icd = "vendor/etc/vulkan/icd.d"; if (sure && now.any { it.startsWith("$icd/") }) for (n in listOf(File(root, icd), File(aside, icd)).flatMap { it.list()?.toList() ?: emptyList() }.toSortedSet()) { val p = "$icd/$n"; if (!n.endsWith(".json") || p in now || way(p)?.path?.startsWith(root.path + "/") != true) continue; now += p; save(now + was); away(p, false) }
+        // On native HVGR hosts, keep a renamed copy of the firmware's stock buffer VDI so gralloc.cc can probe its BufferHandle reserve[] layout.
+        if (nativeHvgr) {
+            val origBuf = File(aside, "vendor/lib64/passthrough/indirect/libdisplay_buffer_vdi_impl.z.so")
+            val hwBuf = "vendor/lib64/passthrough/indirect/libdisplay_buffer_vdi_hw.z.so"
+            val dstBuf = if (origBuf.isFile) way(hwBuf) else null
+            if (dstBuf != null) { dstBuf.parentFile?.mkdirs(); put(dstBuf, origBuf.canExecute()) { o -> origBuf.inputStream().use { it.copyTo(o) } }; now += hwBuf; if (hwBuf !in was) save(now + was) }
+        }
         val speech = "system/$strategy"
         val policy = "vendor/etc/audio/audio_policy_config.xml"
         fun sound(xml: String): String {
@@ -531,10 +543,11 @@ object Firmware {
         val chip = etc.listFiles()?.filter { File(it, "mixer_paths_$name.xml").exists() }?.minOfOrNull { it.name } ?: return emptyMap(); return mapOf("product_name" to "$name\u0000", "codec_name" to "$chip\u0000") }
 
     /** Everything after the images are laid out below dir/root, once: `mine` opens msh's archive (build.sh), which also has the numbers of the runtime. */
-    fun adjust(dir: File, kind: String, mine: () -> InputStream) { val root = File(dir, "root")
+    fun adjust(dir: File, kind: String, mine: () -> InputStream) = adjust(dir, kind, false, mine)
+    fun adjust(dir: File, kind: String, nativeHvgr: Boolean, mine: () -> InputStream) { val root = File(dir, "root")
         for ((n, t) in listOf("bin" to "system/bin", "lib" to "system/lib", "etc" to "system/etc", "usr" to "system/usr", "init" to "system/bin/init", "chipset" to "vendor")) link(File(root, n), t)
         // the drivers' services of the real machine stay aside; init reads msh's own list
         for (d in listOf("vendor/etc/init") + if (kind == "pc") emptyList() else listOf("chip_prod/etc/init")) { val f = File(root, d); val to = File(root, "$d.hw"); if (f.isDirectory && !to.exists() && !f.renameTo(to)) throw IOException(d); if (d.startsWith("vendor")) f.mkdirs() }
-        overlay(dir, kind, null, true, mine = mine)
+        overlay(dir, kind, null, true, nativeHvgr = nativeHvgr, mine = mine)
         for (d in listOf("data", "dev", "log", "mnt", "storage", "config", "tmp", "updater", "eng_system", "eng_chipset", "module_update")) File(root, d).mkdirs() }
 }

@@ -24,11 +24,11 @@ extern "C" void rt_sigreturn();
 static u64 nsig;
 static void on_sys(int,Info*i,Uc*u){ if(i->code!=1){ return; } if(u->pc-RT_BASE<RT_END-RT_BASE){ static u64 told[8]; u32 n=(u32)u->x[8]; if(n<512&&!(told[n>>6]>>(n&63)&1)){ told[n>>6]|=1ul<<(n&63); say("[refused by Android] call %d\n",(u64)n); } u->x[0]=-ENOSYS; return; }  // Android's own filter for apps
   if(trace&&__atomic_fetch_add(&nsig,1,0)<200)say("[sigsys] call %d from %x\n",(u64)u->x[8],u->pc);
-  const u64 keep=(1ul<<30)|(pac_trap?(1ul<<3):0ul);
+  const u64 keep=keep_mask();
   if(u->x[8]==135){ u64 o=u->mask,*s=(u64*)u->x[1]; if(s){ u64 m=*s; u->mask=u->x[0]==0?o|m:u->x[0]==1?o&~m:m; u->mask&=~keep; } if(u->x[2])*(u64*)u->x[2]=o; u->x[0]=0; return; }
   u->mask&=~keep; u->x[0]=rt_sys(u->x); }
 struct Ksa{ void*h; u64 flags; void*rest; u64 mask; };
-static bool kread(u64 ad,void*out,u64 n){ int p[2]={-1,-1}; if(ad<4096||sc(59,(u64)p,02000000))return false; bool ok=sc(N_write,p[1],ad,n)==(i64)n&&sc(N_read,p[0],(u64)out,n)==(i64)n; sc(N_close,p[0]); sc(N_close,p[1]); return ok; }
+bool kread(u64 ad,void*out,u64 n){ int p[2]={-1,-1}; if(ad<4096||sc(59,(u64)p,02000000))return false; bool ok=sc(N_write,p[1],ad,n)==(i64)n&&sc(N_read,p[0],(u64)out,n)==(i64)n; sc(N_close,p[0]); sc(N_close,p[1]); return ok; }
 #ifdef __aarch64__
 static inline u64 xpac(u64 p){ register u64 r asm("x30")=p; asm volatile("hint #7":"+r"(r)); return r; }
 #else
@@ -48,5 +48,67 @@ static void on_ill(int sig,Info*i,Uc*u){
   Ksa d={0,0,0,0}; sc(N_sigaction,(u64)sig,(u64)&d,0,8);
   u64 m=1ul<<((u32)sig-1); sc(N_sigprocmask,1,(u64)&m,0,8);
   sc(N_tgkill,(u64)sc(N_getpid),(u64)sc(N_gettid),(u64)sig); }
+static void on_crash(int sig,Info*i,Uc*u){
+  u64 pid=(u64)sc(N_getpid),tid=(u64)sc(N_gettid);
+  static volatile u32 busy;
+  if(!__atomic_exchange_n(&busy,1,__ATOMIC_ACQ_REL)){
+    u32 insn=0xffffffffu,prev=0xffffffffu;
+    kread(u->pc&~3ul,&insn,4); kread((u->pc&~3ul)-4,&prev,4);
+    say("msh: crash prog=%s pid=%d tid=%d sig=%d code=%d addr=%x pc=%x x30=%x sp=%x x29=%x pstate=%x\n",
+        prog?prog:"?",pid,tid,(u64)(u32)sig,(u64)(i64)i->code,i->addr,u->pc,u->x[30],u->sp,u->x[29],u->pstate);
+    say("msh: crash x0=%x x1=%x x2=%x x3=%x x8=%x insn=%x prev=%x\n",
+        u->x[0],u->x[1],u->x[2],u->x[3],u->x[8],(u64)insn,(u64)prev);
+    auto strip_pac=[](u64 a)->u64{ return (a>=4096&&(a>>48)!=0&&(a>>48)!=0xffff)?xpac(a):a; };
+    u64 addrs[14]; bool hit[14]={}; int na=0;
+    addrs[na++]=strip_pac(u->pc);
+    addrs[na++]=strip_pac(u->x[30]);
+    u64 fp=u->x[29];
+    for(int k=0;k<12&&fp>=4096&&!(fp&7);k++){
+      u64 fr[2]={0,0}; if(!kread(fp,fr,16))break;
+      u64 ra=strip_pac(fr[1]); if(ra>=4096)addrs[na++]=ra;
+      if(fr[0]<=fp||fr[0]-fp>(1ul<<20))break;
+      fp=fr[0];
+    }
+    auto hex=[](const char*&p)->u64{
+      u64 v=0;
+      while((*p>='0'&&*p<='9')||(*p>='a'&&*p<='f')||(*p>='A'&&*p<='F')){
+        char c=*p++;
+        v=(v<<4)|(c<='9'?(u64)(c-'0'):c<='F'?(u64)(c-'A'+10):(u64)(c-'a'+10));
+      }
+      return v;
+    };
+    auto check_line=[&](char*ln){
+      const char*p=ln;
+      u64 lo=hex(p); if(*p!='-')return; p++;
+      u64 hi=hex(p); if(*p!=' '||hi<=lo)return; p++;
+      while(*p==' ')p++; while(*p&&*p!=' ')p++; // perms
+      while(*p==' ')p++; u64 off=hex(p); // file offset
+      while(*p==' ')p++; while(*p&&*p!=' ')p++; // dev
+      while(*p==' ')p++; while(*p&&*p!=' ')p++; // inode
+      while(*p==' ')p++;
+      const char*nm=*p?p:"[anon]";
+      if(rootlen>0&&pre(nm,root)&&nm[rootlen]=='/')nm+=rootlen;
+      else { for(const char*q=nm;*q;q++)if(pre(q,"/root/")){ nm=q+5; break; } }
+      for(int k=0;k<na;k++)if(!hit[k]&&addrs[k]>=lo&&addrs[k]<hi){
+        hit[k]=true;
+        say("msh: crash #%d %x = %s+0x%x (vma+0x%x)\n",(u64)k,addrs[k],nm,off+(addrs[k]-lo),addrs[k]-lo);
+      }
+    };
+    i64 mfd=sc(N_openat,-100,(u64)"/proc/self/maps",02000000);
+    if(mfd>=0){
+      char buf[2048],ln[512]; int ll=0;
+      for(;;){
+        i64 n=sc(N_read,mfd,(u64)buf,sizeof buf); if(n<=0)break;
+        for(i64 j=0;j<n;j++){ char c=buf[j]; if(c=='\n'){ ln[ll]=0; check_line(ln); ll=0; } else if(ll<511)ln[ll++]=c; }
+      }
+      if(ll>0){ ln[ll]=0; check_line(ln); }
+      sc(N_close,mfd);
+    }
+    for(int k=0;k<na;k++)if(!hit[k])say("msh: crash #%d %x = (unmapped)\n",(u64)k,addrs[k]);
+  }
+  Ksa d={0,0,0,0}; sc(N_sigaction,(u64)sig,(u64)&d,0,8);
+  u64 m=1ul<<((u32)sig-1); sc(N_sigprocmask,1,(u64)&m,0,8);
+  sc(N_tgkill,pid,tid,(u64)sig); }
 void install_sigill(){ Ksa a={(void*)on_ill,0x4|0x40000000|0x04000000,(void*)rt_sigreturn,0}; sc(N_sigaction,4,(u64)&a,0,8); u64 m=1ul<<3; sc(N_sigprocmask,1,(u64)&m,0,8); }
-void install_sigsys(){ Ksa a={(void*)on_sys,0x4|0x40000000|0x08000000|0x04000000|0x10000000,(void*)rt_sigreturn,0}; sc(N_sigaction,31,(u64)&a,0,8); u64 m=(1ul<<30)|(pac_trap?(1ul<<3):0ul); sc(N_sigprocmask,1,(u64)&m,0,8); }
+void install_crash(){ Ksa a={(void*)on_crash,0x4|0x40000000|0x04000000,(void*)rt_sigreturn,0}; static const u64 sigs[]={6,7,8,11}; for(u64 s:sigs)sc(N_sigaction,s,(u64)&a,0,8); u64 m=keep_mask(); sc(N_sigprocmask,1,(u64)&m,0,8); }
+void install_sigsys(){ Ksa a={(void*)on_sys,0x4|0x40000000|0x08000000|0x04000000|0x10000000,(void*)rt_sigreturn,0}; sc(N_sigaction,31,(u64)&a,0,8); u64 m=keep_mask(); sc(N_sigprocmask,1,(u64)&m,0,8); }

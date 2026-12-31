@@ -2,6 +2,9 @@
 // The class layout follows IDisplayBufferVdi of the firmware.
 #include "link.h"
 #include "ohos.h"
+#include <dirent.h>
+#include <stdarg.h>
+#include <sys/wait.h>
 enum { OK=0, FAIL=-1, BAD=-3, UNSUPPORTED=-5 };
 struct AllocInfo { u32 w,h; u64 usage; u32 format,expected; };
 struct Plane { u32 offset,hinc,vinc,pad; }; // as libsurface reads them: 16 bytes each, step to the next pixel, step to the next row
@@ -45,5 +48,127 @@ struct Buffers {
   virtual int32_t ReAllocMem(const AllocInfo&a,const BufferHandle&,BufferHandle*&out)const{ return AllocMem(a,out); }
   virtual int32_t CloneDmaBufferHandle(const BufferHandle&,BufferHandle*&)const{ return UNSUPPORTED; }
 };
-EXPORT Buffers*CreateDisplayBufferVdi(){ return new Buffers; }
+static void klog(const char*f,...){ char b[512]; va_list a; va_start(a,f); int n=vsnprintf(b,sizeof b,f,a); va_end(a); if(n<=0)return; if(n>=(int)sizeof b)n=(int)sizeof b-1; int fd=open("/dev/kmsg",O_WRONLY|O_CLOEXEC); if(fd>=0){ ssize_t w=write(fd,b,(size_t)n); (void)w; close(fd); } HiLogPrint(3,4,0xD001400,"mshbuf","%{public}s",b); }
+// Stock Kirin vendor libgralloc_priv.z.so (BIND_NOW, DT_NEEDED by vulkan.hvgr_*.so / libhvgr_*.so)
+// imports 12 private C++ symbols + memcpy_s from libdisplay_buffer_vdi_impl.z.so.
+// Verified by disassembling stock libgralloc_priv.z.so:
+//   - GrallocAttrBufferMgr::{AllocAttrBuffer,FreeAttrBuffer,GetMetadata,SetMetadata,EraseMetadataKey,ListMetadataKeys} are static (x0 = PrivHandle&).
+//   - GrallocMemInfoMgr and GrallocCompressionMgr are stack-instantiated objects (x0 = this).
+namespace gralloc {
+static void*probe_lib=nullptr;
+static void log_stub(const char*name){ static u32 n=0; if(__atomic_fetch_add(&n,1,__ATOMIC_RELAXED)<8)klog("mshbuf: %s called (stub)\n",name); }
+template<class R,class...A> static R fwd_or(bool&in,const char*sym,R def,A...a){
+  if(probe_lib&&!in){ in=true; auto f=(R(*)(A...))dlsym(probe_lib,sym); R r=f?f(a...):def; in=false; return r; }
+  return def;
+}
+template<class...A> static void fwd_void(bool&in,const char*sym,A...a){
+  if(probe_lib&&!in){ in=true; auto f=(void(*)(A...))dlsym(probe_lib,sym); if(f)f(a...); in=false; }
+}
+}
+#define GR_EXPORT(ret,fn,sym,...) extern "C" __attribute__((visibility("default"))) ret fn(__VA_ARGS__) __asm__(sym); ret fn(__VA_ARGS__)
+// GrallocAttrBufferMgr static methods (x0 = PrivHandle&)
+GR_EXPORT(void*,gr_attr_inst,"_ZN7gralloc20GrallocAttrBufferMgr11GetInstanceEv"){ static u8 dummy[256]; static bool in; return gralloc::fwd_or<void*>(in,"_ZN7gralloc20GrallocAttrBufferMgr11GetInstanceEv",(void*)dummy); }
+GR_EXPORT(int32_t,gr_attr_alloc,"_ZN7gralloc20GrallocAttrBufferMgr15AllocAttrBufferERNS_10PrivHandleE",void*h){
+  static bool in; if(!gralloc::probe_lib)gralloc::log_stub("AllocAttrBuffer");
+  return gralloc::fwd_or<int32_t>(in,"_ZN7gralloc20GrallocAttrBufferMgr15AllocAttrBufferERNS_10PrivHandleE",FAIL,h);
+}
+GR_EXPORT(int32_t,gr_attr_free,"_ZN7gralloc20GrallocAttrBufferMgr14FreeAttrBufferERNS_10PrivHandleE",void*h){
+  static bool in; return gralloc::fwd_or<int32_t>(in,"_ZN7gralloc20GrallocAttrBufferMgr14FreeAttrBufferERNS_10PrivHandleE",OK,h);
+}
+GR_EXPORT(int32_t,gr_attr_get,"_ZN7gralloc20GrallocAttrBufferMgr11GetMetadataERNS_10PrivHandleEjRNSt3__h6vectorIhNS3_9allocatorIhEEEE",void*h,u32 k,void*v){
+  static bool in; if(!gralloc::probe_lib)gralloc::log_stub("GetMetadata");
+  return gralloc::fwd_or<int32_t>(in,"_ZN7gralloc20GrallocAttrBufferMgr11GetMetadataERNS_10PrivHandleEjRNSt3__h6vectorIhNS3_9allocatorIhEEEE",UNSUPPORTED,h,k,v);
+}
+GR_EXPORT(int32_t,gr_attr_set,"_ZN7gralloc20GrallocAttrBufferMgr11SetMetadataERNS_10PrivHandleEjRKNSt3__h6vectorIhNS3_9allocatorIhEEEE",void*h,u32 k,const void*v){
+  static bool in; if(!gralloc::probe_lib)gralloc::log_stub("SetMetadata");
+  return gralloc::fwd_or<int32_t>(in,"_ZN7gralloc20GrallocAttrBufferMgr11SetMetadataERNS_10PrivHandleEjRKNSt3__h6vectorIhNS3_9allocatorIhEEEE",UNSUPPORTED,h,k,v);
+}
+GR_EXPORT(int32_t,gr_attr_erase,"_ZN7gralloc20GrallocAttrBufferMgr16EraseMetadataKeyERNS_10PrivHandleEj",void*h,u32 k){
+  static bool in; return gralloc::fwd_or<int32_t>(in,"_ZN7gralloc20GrallocAttrBufferMgr16EraseMetadataKeyERNS_10PrivHandleEj",UNSUPPORTED,h,k);
+}
+GR_EXPORT(int32_t,gr_attr_list,"_ZN7gralloc20GrallocAttrBufferMgr16ListMetadataKeysERNS_10PrivHandleERNSt3__h6vectorIjNS3_9allocatorIjEEEE",void*h,void*v){
+  static bool in; return gralloc::fwd_or<int32_t>(in,"_ZN7gralloc20GrallocAttrBufferMgr16ListMetadataKeysERNS_10PrivHandleERNSt3__h6vectorIjNS3_9allocatorIjEEEE",UNSUPPORTED,h,v);
+}
+GR_EXPORT(int32_t,gr_attr_clear,"_ZN7gralloc20GrallocAttrBufferMgr16ClearMetadataKeyERNS_10PrivHandleE",void*h){
+  static bool in; return gralloc::fwd_or<int32_t>(in,"_ZN7gralloc20GrallocAttrBufferMgr16ClearMetadataKeyERNS_10PrivHandleE",OK,h);
+}
+// GrallocMemInfoMgr instance methods (x0 = this)
+GR_EXPORT(void,gr_mem_c1,"_ZN7gralloc17GrallocMemInfoMgrC1Ev",void*self){ static bool in; gralloc::fwd_void(in,"_ZN7gralloc17GrallocMemInfoMgrC1Ev",self); }
+GR_EXPORT(void,gr_mem_c2,"_ZN7gralloc17GrallocMemInfoMgrC2Ev",void*self){ static bool in; gralloc::fwd_void(in,"_ZN7gralloc17GrallocMemInfoMgrC2Ev",self); }
+GR_EXPORT(void,gr_mem_d1,"_ZN7gralloc17GrallocMemInfoMgrD1Ev",void*self){ static bool in; gralloc::fwd_void(in,"_ZN7gralloc17GrallocMemInfoMgrD1Ev",self); }
+GR_EXPORT(void,gr_mem_d2,"_ZN7gralloc17GrallocMemInfoMgrD2Ev",void*self){ static bool in; gralloc::fwd_void(in,"_ZN7gralloc17GrallocMemInfoMgrD2Ev",self); }
+GR_EXPORT(int32_t,gr_mem_get,"_ZN7gralloc17GrallocMemInfoMgr10GetMemInfoERKNS_11GrAllocInfoERNS_7MemInfoE",void*self,const void*info,void*out){
+  static bool in; if(!gralloc::probe_lib)gralloc::log_stub("GetMemInfo");
+  return gralloc::fwd_or<int32_t>(in,"_ZN7gralloc17GrallocMemInfoMgr10GetMemInfoERKNS_11GrAllocInfoERNS_7MemInfoE",FAIL,self,info,out);
+}
+// GrallocCompressionMgr instance methods (x0 = this)
+GR_EXPORT(void,gr_cmp_c1,"_ZN7gralloc21GrallocCompressionMgrC1Ev",void*self){ static bool in; gralloc::fwd_void(in,"_ZN7gralloc21GrallocCompressionMgrC1Ev",self); }
+GR_EXPORT(void,gr_cmp_c2,"_ZN7gralloc21GrallocCompressionMgrC2Ev",void*self){ static bool in; gralloc::fwd_void(in,"_ZN7gralloc21GrallocCompressionMgrC2Ev",self); }
+GR_EXPORT(void,gr_cmp_d1,"_ZN7gralloc21GrallocCompressionMgrD1Ev",void*self){ static bool in; gralloc::fwd_void(in,"_ZN7gralloc21GrallocCompressionMgrD1Ev",self); }
+GR_EXPORT(void,gr_cmp_d2,"_ZN7gralloc21GrallocCompressionMgrD2Ev",void*self){ static bool in; gralloc::fwd_void(in,"_ZN7gralloc21GrallocCompressionMgrD2Ev",self); }
+GR_EXPORT(int32_t,gr_cmp_det,"_ZN7gralloc21GrallocCompressionMgr21DetermineCompressTypeERKNS_11GrAllocInfoE",void*self,const void*info){
+  static bool in; return gralloc::fwd_or<int32_t>(in,"_ZN7gralloc21GrallocCompressionMgr21DetermineCompressTypeERKNS_11GrAllocInfoE",0,self,info);
+}
+#undef GR_EXPORT
+// libgralloc_priv.z.so links memcpy_s via libdisplay_buffer_vdi_impl.z.so (without DT_NEEDED libsec_shared.z.so).
+extern "C" __attribute__((weak,visibility("default"))) int memcpy_s(void*dst,size_t dmax,const void*src,size_t n){
+  if(!dst||!src||n>dmax){ if(dst&&dmax)memset(dst,0,dmax); return dst&&src?ERANGE:EINVAL; }
+  if(n)memcpy(dst,src,n);
+  return 0;
+}
+static void probe_fd(const char*tag,int fd){ char p[40],l[96]; snprintf(p,sizeof p,"/proc/self/fd/%d",fd); ssize_t n=fd>=0?readlink(p,l,sizeof l-1):-1; if(n>=0)l[n]=0; else strcpy(l,"?"); klog("msh_hwbuf: %s fd=%d -> %s\n",tag,fd,l); }
+// One-shot crash-isolated probe of stock Kirin libdisplay_buffer_vdi_hw.z.so to capture its BufferHandle reserve[] layout.
+static void probe_hw_buffer(){
+  static const char*hwso="/vendor/lib64/passthrough/indirect/libdisplay_buffer_vdi_hw.z.so";
+  if(access("/dev/hvgr0",R_OK|W_OK)||access(hwso,R_OK))return;
+  struct stat st; if(stat("/proc/1",&st))return;
+  char flag[80]; snprintf(flag,sizeof flag,"/tmp/.msh_hwbuf.%lld.%lld",(long long)st.st_mtim.tv_sec,(long long)st.st_mtim.tv_nsec);
+  int lk=open(flag,O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC,0600); if(lk<0)return; close(lk);
+  pid_t pid=fork(); if(pid<0)return;
+  if(pid==0){
+    alarm(3);
+    { char hs[256]=""; int o=0; if(DIR*d=opendir("/dev/dma_heap")){ while(dirent*e=readdir(d)){ if(e->d_name[0]=='.')continue; int k=snprintf(hs+o,sizeof hs-(size_t)o,"%s%s",o?",":"",e->d_name); if(k>0&&o+k<(int)sizeof hs)o+=k; } closedir(d); }
+      klog("msh_hwbuf: heaps=[%s] ion_r=%d ion_rw=%d\n",hs,access("/dev/ion",R_OK),access("/dev/ion",R_OK|W_OK)); }
+    void*lib=dlopen(hwso,RTLD_NOW|RTLD_LOCAL);
+    if(!lib){ const char*e=dlerror(); klog("msh_hwbuf: dlopen failed: %s\n",e?e:"?"); _exit(0); }
+    gralloc::probe_lib=lib;
+    auto create=(Buffers*(*)())dlsym(lib,"CreateDisplayBufferVdi");
+    auto destroy=(void(*)(Buffers*))dlsym(lib,"DestroyDisplayBufferVdi");
+    if(!create){ klog("msh_hwbuf: no CreateDisplayBufferVdi\n"); _exit(0); }
+    Buffers*hw=create(); if(!hw){ klog("msh_hwbuf: create returned null\n"); _exit(0); }
+    struct Try { const char*name; u64 usage; };
+    static const Try tries[]={
+      {"gpu",(1ull<<3)|(1ull<<8)|(1ull<<9)},
+      {"cpu",(1ull<<0)|(1ull<<1)|(1ull<<3)},
+      {"cgpu",(1ull<<0)|(1ull<<1)|(1ull<<3)|(1ull<<8)|(1ull<<9)},
+      {"dma",(1ull<<3)},
+    };
+    BufferHandle*h=nullptr; int32_t r=FAIL;
+    for(const auto&t:tries){
+      AllocInfo a={64,64,t.usage,12,0}; errno=0; h=nullptr; r=hw->AllocMem(a,h);
+      if(!r&&h){ klog("msh_hwbuf: alloc(%s) ok\n",t.name); break; }
+      klog("msh_hwbuf: alloc(%s) r=%d errno=%d\n",t.name,r,errno);
+    }
+    if(!r&&h){
+      klog("msh_hwbuf: ok fd=%d w=%d h=%d stride=%d size=%d fmt=%d usage=%llx phy=%llx rfds=%u rints=%u\n",
+           h->fd,h->width,h->height,h->stride,h->size,h->format,(unsigned long long)h->usage,(unsigned long long)h->phyAddr,h->reserveFds,h->reserveInts);
+      probe_fd("main",h->fd);
+      u32 nf=h->reserveFds<8?h->reserveFds:8;
+      for(u32 i=0;i<nf;i++){ char tag[16]; snprintf(tag,sizeof tag,"rfd[%u]",i); probe_fd(tag,h->reserve[i]); }
+      u32 tot=h->reserveFds+h->reserveInts; if(tot>80)tot=80;
+      for(u32 i=0;i<tot;i+=8){
+        char line[256]; int o=snprintf(line,sizeof line,"msh_hwbuf: res[%u..]=",i);
+        if(o<0)o=0; if(o>=(int)sizeof line)o=(int)sizeof line-1;
+        for(u32 j=i;j<i+8&&j<tot;j++){ int k=snprintf(line+o,sizeof line-(size_t)o," %08x",(u32)h->reserve[j]); if(k>0&&o+k<(int)sizeof line)o+=k; }
+        klog("%s\n",line);
+      }
+      hw->FreeMem(*h);
+    }
+    if(destroy)destroy(hw);
+    _exit(0);
+  }
+  int ws=0; pid_t wr; do wr=waitpid(pid,&ws,0); while(wr<0&&errno==EINTR);
+  if(wr>0&&(!WIFEXITED(ws)||WEXITSTATUS(ws)))klog("msh_hwbuf: probe child status=%x\n",ws);
+}
+EXPORT Buffers*CreateDisplayBufferVdi(){ probe_hw_buffer(); return new Buffers; }
 EXPORT void DestroyDisplayBufferVdi(Buffers*b){ delete b; }

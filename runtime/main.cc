@@ -9,7 +9,7 @@ int memcmp(const void*a,const void*b,u64 n){ const u8*x=(const u8*)a,*y=(const u
 u64 strlen(const char*s){ const char*p=s; while(*p){ p++; asm volatile(""); } return p-s; }
 void rt_jump(u64 sp,u64 pc); void rt_entry(); }
 char root[256]; int rootlen; int trace; const char*prog;
-bool storage_manager,pac_trap;
+bool storage_manager,pac_trap,rs_crash;
 static int fmt(char*b,int cap,const char*f,va_list a){ int n=0; auto put=[&](char c){ if(n<cap-1)b[n++]=c; }; for(;*f;f++){ if(*f!='%'){ put(*f); continue; } f++; if(*f=='s'){ const char*s=va_arg(a,const char*); if(!s)s="(null)"; while(*s)put(*s++); } else if(*f=='d'||*f=='x'){ u64 v=va_arg(a,u64); int base=*f=='d'?10:16; if(base==10&&(i64)v<0){ put('-'); v=-v; } char t[24]; int k=0; do t[k++]="0123456789abcdef"[v%base]; while(v/=base); while(k)put(t[--k]); } else put(*f); } b[n]=0; return n; }
 void say(const char*f,...){ char b[700]; va_list a; va_start(a,f); int n=fmt(b,700,f,a); va_end(a); char p[300]; int d=2; if(rootlen){ memcpy(p,root,rootlen); memcpy(p+rootlen,"/../run/rt.log",15); d=(int)sc(N_openat,-100,(u64)p,02101|02000000,0600); if(d<0)d=2; } sc(N_write,d,(u64)b,n); if(d!=2)sc(N_close,d); }   // services close their stderr
 void die(const char*f,...){ char b[700]; va_list a; va_start(a,f); int n=fmt(b,699,f,a); va_end(a); b[n]='\n'; sc(N_write,2,(u64)b,n+1); for(;;)sc(N_exit_group,127); }
@@ -36,7 +36,9 @@ extern "C" void rt_main(u64*sp){ int argc=(int)sp[0]; char**av=(char**)(sp+1); i
   char**ev=av+argc+1; int ne=0; while(ev[ne])ne++; u64*aux=(u64*)(ev+ne+1); u64 hwcap=0,hwcap2=0; int na=0; while(aux[na*2]){ if(aux[na*2]==16)hwcap=aux[na*2+1]; else if(aux[na*2]==26)hwcap2=aux[na*2+1]; na++; } na++;
   // Huawei's Android 12 / HarmonyOS 4.x 5.10 kernels do not preserve the B-key (APIBKey) across fork(); HarmonyOS binaries use -mbranch-protection=pac-ret+b-key and trap on autibsp (FEAT_FPAC).
   // Disable user PAC keys via PR_PAC_SET_ENABLED_KEYS when PACA is advertised; only fall back to SIGILL recovery if the kernel rejects the prctl.
+  rs_crash=eq(prog,"/system/bin/render_service")&&!sc(N_faccessat,-100,(u64)"/dev/hvgr0",0);
   install_sigsys();
+  if(rs_crash)install_crash();
   if(hwcap&(1ul<<30)){ i64 pac_ctl=sc(N_prctl,60,0xf,0,0); if(pac_ctl<0)pac_ctl=sc(N_prctl,60,2,0,0); if(pac_ctl<0){ pac_trap=true; install_sigill(); } if(first)say("msh: pac hwcap=%x hwcap2=%x ctl=%d\n",hwcap,hwcap2,pac_ctl); }
   // Some Androids (Xiaomi's) hold an app that is just starting to the larger cores; what it starts meanwhile stays there, so all of HarmonyOS would share five cores of eight. All of them again: Android's kernel decides
   if(!inherited){ u64 all=~0ul; sc(122,0,8,(u64)&all); }

@@ -137,7 +137,7 @@ object Installer {
                 }
             }
             main.post { speed = 0; left = null }; at(2 + baseStep); while (now?.isDone == false) { on(null, what); Thread.sleep(300) }; rest(); hands.shutdown(); if (!File(part, "recovery/bin/updater").exists()) log("no recovery program")
-            at(3 + baseStep); val k = pack.offer?.kind ?: Firmware.kind(root); withArchive(c) { mine -> Firmware.adjust(part, k, mine); mine().use { Firmware.lay(it, "recovery", File(part, "recovery")) } }
+            at(3 + baseStep); val k = pack.offer?.kind ?: Firmware.kind(root); withArchive(c) { mine -> Firmware.adjust(part, k, Limits.hvgr, mine); mine().use { Firmware.lay(it, "recovery", File(part, "recovery")) } }
             at(4 + baseStep); Chip.provision(File(root, "dev/msh_tee"))
             at(5 + baseStep); val conf = Fleet.adopt("", k, name); conf[Fleet.VERSION] = pack.offerVersion; conf[Settings.APPS] = apps.joinToString(","); conf[Fleet.MODEL] = pack.offer?.name ?: pack.model.substringBefore(';'); val r = born(c, k, if (usedLocal) "file" else "net"); r[Record.VERSION] = conf[Fleet.VERSION]; r[Record.MODEL] = conf[Fleet.MODEL]; r[Record.PACKAGE] = pack.version; r[Record.CODES] = pack.model; r[Record.SOURCE] = pack.exactOffer?.id ?: from.name; r[Record.SIZE] = "${pack.size}"; Record.write(part, r); val to = Store.folder(c, id); if (!part.renameTo(to)) throw IOException("$to"); Store.write(Store.confFile(c, id), conf.toString())
         }
@@ -378,7 +378,7 @@ object Installer {
     }
     @Volatile private var hash: String? = null
     /** The name of the files this app lays into containers. */
-    fun parts(c: Context): String = hash ?: java.security.MessageDigest.getInstance("SHA-256").let { m -> c.assets.open("msh.bin").use { i -> val b = ByteArray(1 shl 16); while (true) { val k = i.read(b); if (k < 0) break; m.update(b, 0, k) } }; m.digest().take(8).joinToString("") { "%02x".format(it) } }.also { hash = it }
+    fun parts(c: Context): String = hash ?: (java.security.MessageDigest.getInstance("SHA-256").let { m -> c.assets.open("msh.bin").use { i -> val b = ByteArray(1 shl 16); while (true) { val k = i.read(b); if (k < 0) break; m.update(b, 0, k) } }; m.digest().take(8).joinToString("") { "%02x".format(it) } } + if (Limits.hvgr) "-hvgr" else "").also { hash = it }
     private fun born(c: Context, kind: String, way: String): Settings { val r = Settings(); val app = version(c); r[Record.MADE] = "${System.currentTimeMillis()}"; r[Record.MADE_APP] = app; r[Record.MADE_LEVEL] = "${Upgrade.LEVEL}"; r[Record.MADE_PARTS] = parts(c); r[Record.ANDROID] = "${android.os.Build.VERSION.RELEASE} (${android.os.Build.VERSION.SDK_INT})"; r[Record.KERNEL] = Os.uname().release; r[Record.WAY] = way; r[Record.KIND] = kind
         r[Record.LEVEL] = "${Upgrade.LEVEL}"; r[Record.PARTS] = parts(c); r[Record.APP] = app; return r }
     /** Whether the next start brings this container, or the one it is built on, up to date. */
@@ -398,7 +398,7 @@ object Installer {
                 if (!eye.may(Store.conf(c, id)[Settings.NAME].ifEmpty { id })) return NOT_NOW
                 withArchive(c) { mine ->
                     all.forEachIndexed { k, x -> val dir = Store.folder(c, x); val name = Store.conf(c, x)[Settings.NAME].ifEmpty { x }; if (free(c) < 200L shl 20) throw IOException("No space left")
-                        Upgrade.run(Upgrade.Box(dir, conf[Settings.KIND], Store.confFile(c, x)), File(c.filesDir, "devices/$x.backup"), app, parts(c), System.currentTimeMillis(), ear = { p, n, of -> eye.see(name, p, n, of, (k + p.whole(n, of)) / all.size) }, mine = mine); android.util.Log.i("msh", "$x upgraded") }
+                        Upgrade.run(Upgrade.Box(dir, conf[Settings.KIND], Store.confFile(c, x)), File(c.filesDir, "devices/$x.backup"), app, parts(c), System.currentTimeMillis(), ear = { p, n, of -> eye.see(name, p, n, of, (k + p.whole(n, of)) / all.size) }, nativeHvgr = Limits.hvgr, mine = mine); android.util.Log.i("msh", "$x upgraded") }
                 }
             }
         } catch (e: Upgrade.Newer) { val a = e.app.substringBefore(' '); val b = app.substringBefore(' ')

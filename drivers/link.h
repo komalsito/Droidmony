@@ -34,7 +34,7 @@ struct BufferHandle { int fd,width,stride,height,size,format; u64 usage; void*vi
 struct SyncSource { u32 id,pad[3]; };
 struct SourceFence { u32 id; int fd; u32 pad[4]; };
 struct PendingFence { u64 seq; int fd; PendingFence*next; };
-struct Ctx { int s=-1,kgsl=-1; Kbase mali; u32 tl=0; bool use_source=false; u32 source_id=0; PendingFence*pending=nullptr; u64 submits=0,done=0; }; static Ctx X; static Lock Xl;
+struct Ctx { int s=-1,kgsl=-1; Kbase mali; u32 tl=0; bool use_source=false,hvgr=false; u32 source_id=0; PendingFence*pending=nullptr; u64 submits=0,done=0; }; static Ctx X; static Lock Xl;
 static u64 now(){ timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000000000ull+t.tv_nsec; }
 static bool d_send(int s,const DMsg&m,size_t n,const int*fds,int nf){ iovec v={(void*)&m,n}; alignas(8) char c[CMSG_SPACE(4*(D_MAXL+1))]; msghdr h; memset(&h,0,sizeof h); h.msg_iov=&v; h.msg_iovlen=1; if(nf){ memset(c,0,sizeof c); h.msg_control=c; h.msg_controllen=CMSG_SPACE(4*nf); cmsghdr*q=CMSG_FIRSTHDR(&h); q->cmsg_level=SOL_SOCKET; q->cmsg_type=SCM_RIGHTS; q->cmsg_len=CMSG_LEN(4*nf); memcpy(CMSG_DATA(q),fds,4*nf); } ssize_t r; do r=sendmsg(s,&h,MSG_NOSIGNAL); while(r<0&&errno==EINTR); return r==(ssize_t)n; }
 static bool d_recv(int s,DMsg&m,int*fd){ iovec v={&m,sizeof m}; alignas(8) char c[CMSG_SPACE(16)]; msghdr h; memset(&h,0,sizeof h); h.msg_iov=&v; h.msg_iovlen=1; h.msg_control=c; h.msg_controllen=sizeof c; ssize_t r; do r=recvmsg(s,&h,MSG_CMSG_CLOEXEC); while(r<0&&errno==EINTR); if(fd)*fd=-1; if(r<(ssize_t)D_HEAD)return false; for(cmsghdr*q=CMSG_FIRSTHDR(&h);q;q=CMSG_NXTHDR(&h,q))if(q->cmsg_type==SCM_RIGHTS){ int f; memcpy(&f,CMSG_DATA(q),4); if(fd)*fd=f; else close(f); } return true; }
@@ -47,9 +47,13 @@ struct KtCreate { u64 seqno; u32 id,pad; }; struct KtVal { u64 seqno; u32 tl,pad
 // Older KGSL kernels have independent sync files instead of timelines.
 // The display handshake runs under the composer's lock before any frames.
 static bool fences(Ctx&c=X){
-  if(c.tl||c.use_source||c.mali.fd>=0)return true;
+  if(c.tl||c.use_source||c.mali.fd>=0||c.hvgr)return true;
   if(c.kgsl<0)c.kgsl=open("/dev/kgsl-3d0",O_RDWR|O_CLOEXEC);
-  if(c.kgsl<0)return kb_start(c.mali);
+  if(c.kgsl<0){
+    if(kb_start(c.mali))return true;
+    if(!access("/dev/hvgr0",R_OK|W_OK)){ c.hvgr=true; return true; }
+    return false;
+  }
   KtCreate timeline={};
   if(!ioctl(c.kgsl,_IOWR(9,0x58,KtCreate),&timeline)){
     c.tl=timeline.id;
@@ -87,7 +91,7 @@ static void source_done(Ctx&c){
   }
 }
 static int seq_fd(Ctx&c,u64 seq){
-  if(__atomic_load_n(&c.done,__ATOMIC_ACQUIRE)>=seq)return -1;
+  if(c.hvgr||__atomic_load_n(&c.done,__ATOMIC_ACQUIRE)>=seq)return -1;
   if(c.mali.fd>=0||c.use_source){
     Xl.lock();
     int fd=-1;
@@ -114,6 +118,7 @@ struct IonQuery { u32 count,pad; u64 heaps; u32 reserved[2]; };
 struct IonAlloc { u64 len; u32 mask,flags,fd,pad; };
 static int open_heap(u32&mask){
   int h=open("/dev/dma_heap/system",O_RDONLY|O_CLOEXEC);
+  if(h<0&&errno==ENOENT)h=open("/dev/dma_heap/system_heap",O_RDONLY|O_CLOEXEC);
   if(h>=0||errno!=ENOENT)return h;
   h=open("/dev/ion",O_RDONLY|O_CLOEXEC);
   if(h<0)return -1;
@@ -121,6 +126,11 @@ static int open_heap(u32&mask){
   if(!ioctl(h,_IOWR('I',8,IonQuery),&q)){
     for(u32 i=0;i<q.count&&i<32;i++){
       if(heaps[i].id<32&&!strncmp(heaps[i].name,"system",32)){
+        mask=1u<<heaps[i].id; return h;
+      }
+    }
+    for(u32 i=0;i<q.count&&i<32;i++){
+      if(heaps[i].id<32&&heaps[i].type==0){
         mask=1u<<heaps[i].id; return h;
       }
     }
