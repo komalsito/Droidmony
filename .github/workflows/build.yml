@@ -2,7 +2,7 @@
 name: Build
 on:
   push:
-    branches: [main]
+    branches: [main, maleoon-test]
     paths-ignore: ["**.md", ".github/ISSUE_TEMPLATE/**"]
   pull_request: # always, because main waits for these checks; where only texts have changed the app is left out
   workflow_dispatch:
@@ -60,6 +60,13 @@ jobs:
       - uses: ./.github/actions/parts
         with:
           cache: ${{ inputs.cache }}
+      # Test builds of this branch share one key, so that a new one installs over the last and the container stays. Kept in GitHub's cache, never in the repository
+      - name: Kept key for test builds
+        if: inputs.cache != 'no' && github.ref == 'refs/heads/maleoon-test'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/debug.jks
+          key: maleoon-test-key-1
       - name: App and tests
         id: app
         run: |
@@ -72,7 +79,7 @@ jobs:
         with:
           name: apk
           path: build/droidmony.apk
-          retention-days: 3
+          retention-days: 14
           if-no-files-found: error
       - name: Hand it to the job that signs
         if: inputs.cache == 'no'
