@@ -17,4 +17,4 @@ void say(const char*f,...);                       // %s %d %x (64 bit)
 extern char root[256]; extern int rootlen; extern int trace; extern const char*prog; extern bool pac_trap,rs_crash;
 static inline u64 keep_mask(){ return (1ul<<30)|(pac_trap?(1ul<<3):0ul)|(rs_crash?((1ul<<5)|(1ul<<6)|(1ul<<7)|(1ul<<10)):0ul); }
 extern "C" i64 rt_sys(u64*x);                     // x[0..18] of the caller; the answer goes to x0
-int install_filter(); void install_sigsys(); void install_sigill(); void install_crash(); void lone_page(); bool kread(u64 ad,void*out,u64 n);
+int install_filter(); void install_sigsys(); void install_sigill(); void install_crash(); void look_back(u64 at,u64 sp); void lone_page(); bool kread(u64 ad,void*out,u64 n);

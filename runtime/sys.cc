@@ -178,12 +178,17 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
       }
       return r;
     }
+    static HvgrSeen had; static Lock hadl;
     if(cmd==HVGR_IMPORT&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ static u32 one,known,n,ne; u64 in[11]; memcpy(in,(const void*)x[2],88);
       r=__atomic_load_n(&one,__ATOMIC_ACQUIRE)?-EINVAL:sc(29,x[0],x[1],x[2]); if(r!=-EINVAL)return r;
-      HvgrImport m; memcpy(&m,in,88); u32 k=__atomic_load_n(&known,__ATOMIC_RELAXED); r=hvgr_import(m,k,[&](u32 c,void*a){ return sc(29,x[0],c,(u64)a); });
-      if(!r){ __atomic_store_n(&known,k,__ATOMIC_RELAXED); __atomic_store_n(&one,1,__ATOMIC_RELEASE); memcpy((void*)x[2],&m,88); } const u64*o=(const u64*)&m;
-      if(__atomic_fetch_add(&n,1,__ATOMIC_RELAXED)<12||(r&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<12))say("msh: hvgr import88->32 prog=%s pid=%d in=%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x = %d (%d) out=%x,%x,%x\n",prog?prog:"?",(u64)sc(N_getpid),in[0],in[1],in[2],in[3],in[4],in[5],in[6],in[7],in[8],in[9],in[10],r,(u64)k,o[0],o[1],o[2]);
+      HvgrImport m; memcpy(&m,in,88); u32 k=__atomic_load_n(&known,__ATOMIC_RELAXED),form=0,was=0; u64 gva=0,file=0; r=hvgr_import(m,k,gva,[&](u32 c,void*a){ return sc(29,x[0],c,(u64)a); });
+      if(!r){ __atomic_store_n(&known,k,__ATOMIC_RELAXED); __atomic_store_n(&one,1,__ATOMIC_RELEASE); u64 sb[16]; if(!sc(N_fstat,(u64)m.fd[0],(u64)sb))file=sb[1]; lock(hadl); was=had.form; form=hvgr_form(had,file,gva); unlock(hadl); hvgr_answer((u64*)x[2],form,gva,m.pages);
+        static u32 looked; if(eq(prog?prog:"","/system/bin/render_service")&&!__atomic_exchange_n(&looked,1,__ATOMIC_RELAXED))look_back(x[2],(u64)x); }
+      if(form!=was)say("msh: hvgr import prog=%s pid=%d answer %d was of no use, now %d\n",prog?prog:"?",(u64)sc(N_getpid),(u64)was,(u64)form);
+      if(form!=was||__atomic_fetch_add(&n,1,__ATOMIC_RELAXED)<24||(r&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<12))say("msh: hvgr import88->32 prog=%s pid=%d dev=%d in=%x,%x,%x = %d (%d) file=%d gva=%x answer=%d\n",prog?prog:"?",(u64)sc(N_getpid),x[0],in[0],in[1],in[2],r,(u64)k,file,gva,(u64)form);
       return r; }
+    if(cmd==0x40085301u&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ u64 g=*(const u64*)x[2]; lock(hadl); const bool ours=hvgr_freed(had,g); unlock(hadl); static u32 n; if(ours&&__atomic_fetch_add(&n,1,__ATOMIC_RELAXED)<12)say("msh: hvgr import given back prog=%s pid=%d gva=%x\n",prog?prog:"?",(u64)sc(N_getpid),g); }
+    if(cmd==0x40045402u&&hvgr_on){ static u32 n; const u32 c=__atomic_add_fetch(&n,1,__ATOMIC_RELAXED); if(!(c&(c-1))&&dev_hvgr(x[0]))say("msh: hvgr submit prog=%s pid=%d dev=%d queue=%d: %d so far\n",prog?prog:"?",(u64)sc(N_getpid),x[0],(u64)(x[2]>=4096?*(const u32*)x[2]:0),(u64)c); }
     r=sc(29,x[0],x[1],x[2]);
     if(cmd==0xc0285100u&&!r&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ u32 v[10]; memcpy(v,(const void*)x[2],40); const u32 f=hvgr_family(v[0]); __atomic_store_n(&hvgr_gpu,f,__ATOMIC_RELEASE); static u32 told;
       if(!__atomic_exchange_n(&told,1,__ATOMIC_RELAXED))say("msh: hvgr gpu prog=%s pid=%d id=%x version=%x family=%d driver=%d%s cores=%x mmu=%x threads=%x\n",prog?prog:"?",(u64)sc(N_getpid),(u64)v[0],(u64)v[1],(u64)f,(u64)hvgr_umd,hvgr_umd&&f&&!hvgr_fits()?" (DOES NOT FIT)":"",(u64)v[3],(u64)v[5],(u64)v[6]); }
@@ -192,8 +197,8 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
       // Optional HarmonyOS 6/7 (CONFIG_LIBLINUX / 2D MCU / GPU info / DM 0x0c) ioctls absent on 4.x/EMUI 5.10 kernels.
       // The kernel's driver answers every call it does not know with EINVAL once it is configured, and with EPERM before; HarmonyOS 7's asks for 0xc080510a first thing. A driver for another family is not helped along: its programs could hang the GPU
       bool opt=(r==-EINVAL||(r==-EPERM&&hvgr_fits()))&&(cmd==0xc0205107u||cmd==0xc0045108u||cmd==0x40045109u||cmd==0xc080510au||cmd==0x4080510cu);
-      static u32 met[64]; const u32 kind=(cmd>>8&7)<<8|(cmd&255); const bool fresh=(cmd>>8&255)-0x51u<7&&!(__atomic_load_n(&met[kind>>5],__ATOMIC_RELAXED)>>(kind&31)&1); // each call at least once in the log
-      if((opt||fresh||__atomic_load_n(&na,__ATOMIC_RELAXED)<80||(err&&__atomic_load_n(&ne,__ATOMIC_RELAXED)<64))&&dev_hvgr(x[0])){ if(fresh)__atomic_fetch_or(&met[kind>>5],1u<<(kind&31),__ATOMIC_RELAXED);
+      static u8 met[8*256]; const u32 kind=(cmd>>8&7)<<8|(cmd&255); const bool fresh=(cmd>>8&255)-0x51u<7&&__atomic_load_n(&met[kind],__ATOMIC_RELAXED)<4; // each call a few times in the log, however late it comes
+      if((opt||fresh||__atomic_load_n(&na,__ATOMIC_RELAXED)<80||(err&&__atomic_load_n(&ne,__ATOMIC_RELAXED)<64))&&dev_hvgr(x[0])){ if(fresh)__atomic_fetch_add(&met[kind],1,__ATOMIC_RELAXED);
         bool log=__atomic_fetch_add(&na,1,__ATOMIC_RELAXED)<80||fresh||(err&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<64);
         if(opt){
           u64 w[4]={}; if(cmd==0x4080510cu&&x[2]>=4096)kread(x[2],w,32);

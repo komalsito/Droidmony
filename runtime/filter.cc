@@ -48,6 +48,45 @@ static void on_ill(int sig,Info*i,Uc*u){
   Ksa d={0,0,0,0}; sc(N_sigaction,(u64)sig,(u64)&d,0,8);
   u64 m=1ul<<((u32)sig-1); sc(N_sigprocmask,1,(u64)&m,0,8);
   sc(N_tgkill,(u64)sc(N_getpid),(u64)sc(N_gettid),(u64)sig); }
+// Which file, and where in it, each address belongs to
+static void named(const char*what,const u64*addrs,int na){ bool hit[14]={};
+  auto hex=[](const char*&p)->u64{
+    u64 v=0;
+    while((*p>='0'&&*p<='9')||(*p>='a'&&*p<='f')||(*p>='A'&&*p<='F')){
+      char c=*p++;
+      v=(v<<4)|(c<='9'?(u64)(c-'0'):c<='F'?(u64)(c-'A'+10):(u64)(c-'a'+10));
+    }
+    return v;
+  };
+  auto check_line=[&](char*ln){
+    const char*p=ln;
+    u64 lo=hex(p); if(*p!='-')return; p++;
+    u64 hi=hex(p); if(*p!=' '||hi<=lo)return; p++;
+    while(*p==' ')p++; while(*p&&*p!=' ')p++; // perms
+    while(*p==' ')p++; u64 off=hex(p); // file offset
+    while(*p==' ')p++; while(*p&&*p!=' ')p++; // dev
+    while(*p==' ')p++; while(*p&&*p!=' ')p++; // inode
+    while(*p==' ')p++;
+    const char*nm=*p?p:"[anon]";
+    if(rootlen>0&&pre(nm,root)&&nm[rootlen]=='/')nm+=rootlen;
+    else { for(const char*q=nm;*q;q++)if(pre(q,"/root/")){ nm=q+5; break; } }
+    for(int k=0;k<na;k++)if(!hit[k]&&addrs[k]>=lo&&addrs[k]<hi){
+      hit[k]=true;
+      say("msh: %s #%d %x = %s+0x%x (vma+0x%x)\n",what,(u64)k,addrs[k],nm,off+(addrs[k]-lo),addrs[k]-lo);
+    }
+  };
+  i64 mfd=sc(N_openat,-100,(u64)"/proc/self/maps",02000000);
+  if(mfd>=0){
+    char buf[2048],ln[512]; int ll=0;
+    for(;;){
+      i64 n=sc(N_read,mfd,(u64)buf,sizeof buf); if(n<=0)break;
+      for(i64 j=0;j<n;j++){ char c=buf[j]; if(c=='\n'){ ln[ll]=0; check_line(ln); ll=0; } else if(ll<511)ln[ll++]=c; }
+    }
+    if(ll>0){ ln[ll]=0; check_line(ln); }
+    sc(N_close,mfd);
+  }
+  for(int k=0;k<na;k++)if(!hit[k])say("msh: %s #%d %x = (unmapped)\n",what,(u64)k,addrs[k]);
+}
 static void on_crash(int sig,Info*i,Uc*u){
   u64 pid=(u64)sc(N_getpid),tid=(u64)sc(N_gettid);
   static volatile u32 busy;
@@ -59,7 +98,7 @@ static void on_crash(int sig,Info*i,Uc*u){
     say("msh: crash x0=%x x1=%x x2=%x x3=%x x8=%x insn=%x prev=%x\n",
         u->x[0],u->x[1],u->x[2],u->x[3],u->x[8],(u64)insn,(u64)prev);
     auto strip_pac=[](u64 a)->u64{ return (a>=4096&&(a>>48)!=0&&(a>>48)!=0xffff)?xpac(a):a; };
-    u64 addrs[14]; bool hit[14]={}; int na=0;
+    u64 addrs[14]; int na=0;
     addrs[na++]=strip_pac(u->pc);
     addrs[na++]=strip_pac(u->x[30]);
     u64 fp=u->x[29];
@@ -69,46 +108,15 @@ static void on_crash(int sig,Info*i,Uc*u){
       if(fr[0]<=fp||fr[0]-fp>(1ul<<20))break;
       fp=fr[0];
     }
-    auto hex=[](const char*&p)->u64{
-      u64 v=0;
-      while((*p>='0'&&*p<='9')||(*p>='a'&&*p<='f')||(*p>='A'&&*p<='F')){
-        char c=*p++;
-        v=(v<<4)|(c<='9'?(u64)(c-'0'):c<='F'?(u64)(c-'A'+10):(u64)(c-'a'+10));
-      }
-      return v;
-    };
-    auto check_line=[&](char*ln){
-      const char*p=ln;
-      u64 lo=hex(p); if(*p!='-')return; p++;
-      u64 hi=hex(p); if(*p!=' '||hi<=lo)return; p++;
-      while(*p==' ')p++; while(*p&&*p!=' ')p++; // perms
-      while(*p==' ')p++; u64 off=hex(p); // file offset
-      while(*p==' ')p++; while(*p&&*p!=' ')p++; // dev
-      while(*p==' ')p++; while(*p&&*p!=' ')p++; // inode
-      while(*p==' ')p++;
-      const char*nm=*p?p:"[anon]";
-      if(rootlen>0&&pre(nm,root)&&nm[rootlen]=='/')nm+=rootlen;
-      else { for(const char*q=nm;*q;q++)if(pre(q,"/root/")){ nm=q+5; break; } }
-      for(int k=0;k<na;k++)if(!hit[k]&&addrs[k]>=lo&&addrs[k]<hi){
-        hit[k]=true;
-        say("msh: crash #%d %x = %s+0x%x (vma+0x%x)\n",(u64)k,addrs[k],nm,off+(addrs[k]-lo),addrs[k]-lo);
-      }
-    };
-    i64 mfd=sc(N_openat,-100,(u64)"/proc/self/maps",02000000);
-    if(mfd>=0){
-      char buf[2048],ln[512]; int ll=0;
-      for(;;){
-        i64 n=sc(N_read,mfd,(u64)buf,sizeof buf); if(n<=0)break;
-        for(i64 j=0;j<n;j++){ char c=buf[j]; if(c=='\n'){ ln[ll]=0; check_line(ln); ll=0; } else if(ll<511)ln[ll++]=c; }
-      }
-      if(ll>0){ ln[ll]=0; check_line(ln); }
-      sc(N_close,mfd);
-    }
-    for(int k=0;k<na;k++)if(!hit[k])say("msh: crash #%d %x = (unmapped)\n",(u64)k,addrs[k]);
+    named("crash",addrs,na);
   }
   Ksa d={0,0,0,0}; sc(N_sigaction,(u64)sig,(u64)&d,0,8);
   u64 m=1ul<<((u32)sig-1); sc(N_sigprocmask,1,(u64)&m,0,8);
   sc(N_tgkill,pid,tid,(u64)sig); }
+// How a library goes on after a call it has made: the instructions around each place up the stack where it returns to. `at`: an address in the caller's own frame (its argument). For calls whose answer nobody has written down
+void look_back(u64 at,u64 sp){ u64 a[8]; int na=0; u64 from=at<sp||at-sp>16384?at-1024:sp;
+  for(u64 p=from&~7ul;p<at+2048&&na<8;p+=8){ u64 v; u32 i; if(!kread(p,&v,8))break; v&=0x7ffffffffful; if(v<4096||v&3||v-RT_BASE<RT_END-RT_BASE||!kread(v-4,&i,4)||((i>>26)!=0x25&&(i&0xfffffc1fu)!=0xd63f0000u&&(i&0xfefff800u)!=0xd63f0800u))continue; bool old=false; for(int k=0;k<na;k++)old|=a[k]==v; if(!old)a[na++]=v; }
+  named("back",a,na); for(int k=0;k<na;k++)for(i64 o=-160;o<640;o+=32){ u64 w[4]; if(kread(a[k]+o,w,32))say("msh: back #%d %x: %x %x %x %x\n",(u64)k,a[k]+o,w[0],w[1],w[2],w[3]); } }
 void install_sigill(){ Ksa a={(void*)on_ill,0x4|0x40000000|0x04000000,(void*)rt_sigreturn,0}; sc(N_sigaction,4,(u64)&a,0,8); u64 m=1ul<<3; sc(N_sigprocmask,1,(u64)&m,0,8); }
 void install_crash(){ Ksa a={(void*)on_crash,0x4|0x40000000|0x04000000,(void*)rt_sigreturn,0}; static const u64 sigs[]={6,7,8,11}; for(u64 s:sigs)sc(N_sigaction,s,(u64)&a,0,8); u64 m=keep_mask(); sc(N_sigprocmask,1,(u64)&m,0,8); }
 void install_sigsys(){ Ksa a={(void*)on_sys,0x4|0x40000000|0x08000000|0x04000000|0x10000000,(void*)rt_sigreturn,0}; sc(N_sigaction,31,(u64)&a,0,8); u64 m=keep_mask(); sc(N_sigprocmask,1,(u64)&m,0,8); }
