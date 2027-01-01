@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 /** Something long that a page shows: its steps, how far it is, how it ended. */
-class Job(val title: String, val device: String?, val steps: List<String>, private val shares: List<Float>? = null, val kind: String = "phone", val apps: Boolean = false) {
+class Job(val title: String, val device: String?, val steps: List<String>, private val shares: List<Float>? = null, val kind: String = "phone", val apps: Boolean = false, /** What a long one does, when it does not make a container. */ val what: Int? = null) {
     val number = ++count
     /** Long enough for a page and a notification of its own. */
     val big get() = shares != null
@@ -173,6 +173,35 @@ object Installer {
             at(4); val conf = Fleet.beside(Device(from.id, Store.conf(c, from.id)), name); if (!data) { conf[Settings.INSIDE] = ""; conf[Settings.APPS] = apps.joinToString(",") }
             // its files are those of the container it is built on, and so is their state
             val r = born(c, conf[Settings.KIND], if (data) "copy" else "shared"); val b = Record.read(source); r[Record.FROM] = from.id; for (k in listOf(Record.LEVEL, Record.PARTS, Record.APP, Record.VERSION, Record.MODEL, Record.PACKAGE, Record.CODES, Record.SOURCE, Record.SIZE)) r[k] = b[k]; for (n in listOf("laid", "original")) File(source, n).let { if (it.exists()) copy(it, part) }; Record.write(part, r); val to = Store.folder(c, id); if (!part.renameTo(to)) throw IOException("$to"); Store.write(Store.confFile(c, id), conf.toString())
+        }
+    }
+
+    /** The family of this device's Maleoon GPU, if the container has no driver for it: then HarmonyOS cannot draw, and the wrong one is better not tried. Null: all is well, or it cannot be told. */
+    fun misfit(c: Context, id: String): String? = Limits.maleoon?.takeIf { it !in Maleoon.of(Store.root(c, id)) }
+    /** Left out of the vendor's image on the way to the driver: large, and never a part of it. */
+    private val notGpu = listOf("camera", "models", "smartisp", "audio", "firmware", "nfc", "gnss").joinToString("\n") { "/vendor/etc/$it" }
+    /**
+     * Brings the driver for this device's Maleoon GPU into a container whose firmware was made for another one (droidmony.Maleoon). It comes out of a container that has it, or of the firmware of a machine with such a GPU:
+     * that is read up to the vendor's part, as when a container is made, and nothing but the driver is kept of it.
+     */
+    fun driver(c: Context, d: Device, say: Say): Job {
+        val id = d.base ?: d.id; val part = File(c.filesDir, "part.$id.gpu")
+        val j = Job(d.name, d.id, listOf(say(R.string.check_the_firmware), say(R.string.download_and_unpack), say(R.string.finish)), listOf(1f, 97f, 2f), d.kind, what = R.string.fetching_the_gpu_driver); j.again = { driver(c, d, say) }
+        return go(j, { if (part.exists()) wipe(part) }) {
+            at(0); val family = Limits.maleoon ?: throw IOException(say(R.string.the_gpu_cannot_be_told)); if (part.exists()) wipe(part)
+            fun idle() { val on = Store.running(); if (on.containsKey(id) || Fleet.users(id, Store.all(c)).any { on.containsKey(it.id) }) throw IOException(say(R.string.switch_it_off_first)) }; idle()
+            val own = Store.all(c).firstOrNull { it.id != id && it.base != id && family in Maleoon.of(Store.root(c, it.id)) }
+            val from = if (own != null) Store.root(c, own.id) else { val o = Maleoon.donor(family) ?: throw IOException(say(R.string.no_firmware_with_a_driver, family)); val root = File(part, "root"); if (!root.mkdirs()) throw IOException("$root")
+                val firm = FirmwareStore.findMatch(FirmwareStore.scan(c), o, o.url)?.toFirm() ?: Firm(o.name, url = o.url)
+                firm.source(c, { stop }) { w -> main.post { waiting = w } }.use { s -> val p = Firmware.look(s); at(1, o.name); var seen = 0L; var then = System.nanoTime(); var pace = 0.0
+                    Firmware.unpack(s, p, part, { n -> if (stop) throw Stopped(); val t = System.nanoTime(); if (t - then > 700_000_000L) { val v = (n - seen) / ((t - then) / 1e9); pace = if (pace == 0.0) v else pace * .8 + v * .2; seen = n; then = t; val v2 = pace; main.post { speed = v2.toLong() }; on(n.toFloat() / p.packed, "${Meter.size(n)} / ${Meter.size(p.packed)}") } },
+                        listOf("vendor"), { n -> val need = n + (2L shl 30); if (free(c) < need) throw IOException(say(R.string.not_enough_space_needed, Meter.size(need))) }) { _, f ->
+                        fun take(folder: String) = android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { Image.unpack(it.fd, folder, "/vendor", root.path, notGpu, object : Image.Ear { override fun at(bytes: Long, name: String): Boolean { main.post { detail = name.substringAfterLast('/') }; return !stop } }) }
+                        for (x in listOf("lib64", "etc")) { val e = take(x); if (stop) throw Stopped(); if (e.isNotEmpty()) throw IOException("vendor/$x: $e") }; if (!f.delete()) throw IOException("$f") } }
+                main.post { speed = 0; waiting = false }; root }
+            at(2); idle(); val g = Maleoon.graft(from, Store.folder(c, id), family); if (part.exists()) wipe(part)
+            android.util.Log.i("msh", "$id: GPU driver $family: ${g.files.joinToString()}; missing: ${g.missing.joinToString().ifEmpty { "nothing" }}"); File(Store.folder(c, id), "driver.log").writeText("family $family\nfrom ${own?.id ?: Maleoon.donor(family)?.id}\n" + g.files.joinToString("") { "file $it\n" } + g.missing.joinToString("") { "missing $it\n" })
+            for (x in g.missing) log("? $x")
         }
     }
 
@@ -405,6 +434,7 @@ object Installer {
             return Refusal(say(R.string.droidmony_needs_an_update), say(R.string.this_container_was_used_with, a, b), null, null, false)
         } catch (e: Exception) { android.util.Log.w("msh", "upgrade", e); val m = e.message ?: "$e"
             return Refusal(say(R.string.the_container_could_not_be), say(R.string.harmonyos_was_not_started_its), cause(m, say), plain(c, m), true) }
+        misfit(c, id)?.let { f -> return Refusal(say(R.string.the_gpu_driver_does_not_fit), say(R.string.harmonyos_was_not_started_this, f), null, null, false) }
         try { val sec = security(c, id); Signer.trust(sec, keys(c)); Signer.trustRoots(sec, trustedRoots(c)) } catch (e: Exception) { android.util.Log.w("msh", "trust", e) }
         ensureProfileDirs(Store.root(c, id)); return null }
 

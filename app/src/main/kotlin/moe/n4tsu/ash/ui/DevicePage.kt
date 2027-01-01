@@ -26,6 +26,8 @@ import kotlinx.coroutines.*
     val l = LocalLive.current; val c = LocalContext.current; val power = rememberPower(); val g = l.stage(d.id); val s = l.states[d.id]
     val version by produceState("", d.id, d.conf) { value = withContext(Dispatchers.IO) { Store.version(c, d) } }
     val due by produceState(false, d.id, g) { value = withContext(Dispatchers.IO) { Installer.due(c, d) } }
+    val works = Installer.jobs.any { it.running && it.device == d.id }; val misfit by produceState<String?>(null, d.id, g, works) { value = withContext(Dispatchers.IO) { Installer.misfit(c, d.id) } }; var fetch by remember { mutableStateOf(false) }
+    misfit?.takeIf { fetch }?.let { f -> Maleoon.donor(f)?.let { o -> Sure(t(R.string.fetching_the_gpu_driver), t(R.string.the_driver_is_taken_out_of, o.name, Meter.size(o.size)), t(R.string.download), close = { fetch = false }) { go("job/${Installer.driver(c, d, l.say).number}") } } }
     var menu by remember { mutableStateOf(false) }; var name by remember { mutableStateOf(false) }; var gone by remember { mutableStateOf(false) }; val users = Fleet.users(d.id, l.devices)
     if (name) Ask(t(R.string.name), d.name, check = { if (it.isBlank() || it.length > 40) l.t(R.string.n_1_to_40_characters) else null }, close = { name = false }) { name = false; l.set(d.id, Settings.NAME, it) }
     if (gone) Sure(t(R.string.delete, d.name), t(R.string.all_its_apps_data_and), t(R.string.delete_device), true, { gone = false }) { Installer.remove(c, d, l.say); back() }
@@ -42,6 +44,7 @@ import kotlinx.coroutines.*
             AnimatedVisibility(g == Stage.STOPPING) { StageBar(g, s) }
             PowerButtons(d, power, true) } }
         for (j in Installer.jobs.filter { it.device == d.id && !(it.big && it.done) }) key(j.number) { JobCard(j) { go("job/${j.number}") } }
+        misfit?.let { f -> val o = Maleoon.donor(f); Group(note = t(R.string.the_firmware_of_this_container, f)) { tap(R.drawable.ic_memory, t(R.string.the_gpu_driver_does_not_fit), if (o != null) t(R.string.get_the_right_one_from, o.name) else t(R.string.no_firmware_with_a_driver, f), enabled = o != null && !works && g == Stage.OFF) { fetch = true } } }
         val m = s?.meter; val sim = d.conf["sim.0.type"]
         val way = remember { moe.n4tsu.ash.Store.app(c)[Settings.MENU] }; Group(note = if (way == "button") t(R.string.on_harmonyos_screen_the_round) else if (d.pc) t(R.string.on_harmonyos_screen_swipe_with) else t(R.string.on_harmonyos_screen_swipe_with_device)) {
             page(R.drawable.ic_speed, t(R.string.performance), if (g == Stage.READY && m != null) "${m.fps.toInt()} FPS · CPU ${m.cpu.toInt()}%" else if (d.conf.on(Settings.OVERLAY)) t(R.string.overlay_on) else t(R.string.overlay_off)) { open("speed") }

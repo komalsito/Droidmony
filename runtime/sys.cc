@@ -86,6 +86,11 @@ static void unsun(u64 ad,u32*l){ Sun*s=(Sun*)ad; if(!ad||*l<11||s->fam!=1||s->p[
 bool net_socket(u64*x,i64&r),net_send(u64*x,i64&r),net_sendmsg(u64*x,i64&r),net_bind(u64*x,bool conn,i64&r),net_opt(u64*x,i64&r),net_ioctl(u32 cmd,u64 arg,i64&r); i64 net_bpf(int cmd,u32*a,u64 size); void net_name(u64 a,u32*l,bool self);
 void arena_exec(); i64 dev_open(const char*g,int flags); bool dev_ioctl(u64 fd,u32 cmd,u64 arg,i64&r); bool dev_yes(u64 fd); bool dev_hvgr(u64 fd); void dev_ion_mark(u64 fd,bool uncached);
 static bool hvgr_seen;
+// HUAWEI's GPUs come in families that do not run each other's programs: 200 is the Maleoon 910, 210 the MateBook Pro's, 300 the Maleoon 920. A firmware has the driver for its own machine's family only. 0: not known yet
+static u32 hvgr_gpu,hvgr_umd;
+static u32 hvgr_family(u32 id){ const u32 arch=id>>28,model=id>>16&15; return arch==1?(model<2?200+10*model:model==2?211:0):arch==2?(model<2?300+10*model:model==2?350:0):0; }
+static void hvgr_driver(const char*g){ static const char k[]="/vulkan.hvgr_v"; for(;*g;g++)if(pre(g,k)){ u32 n=0; for(g+=sizeof k-1;*g>='0'&&*g<='9';g++)n=n*10+(u32)(*g-'0'); __atomic_store_n(&hvgr_umd,n,__ATOMIC_RELEASE); return; } }
+static bool hvgr_fits(){ const u32 g=__atomic_load_n(&hvgr_gpu,__ATOMIC_ACQUIRE),d=__atomic_load_n(&hvgr_umd,__ATOMIC_ACQUIRE); return g&&d&&(d==g||(d==210&&g==211)); }
 static bool has(const char*s,const char*k){ for(;*s;s++){ const char*a=s,*b=k; while(*b&&*a==*b)a++,b++; if(!*b)return true; } return false; }
 static bool rs_trace(const char*g){ static int is_rs; if(!is_rs)is_rs=(prog&&eq(prog,"/system/bin/render_service"))?1:-1; if(is_rs<0||!g)return false;
   if(pre(g,"/dev/"))return !pre(g,"/dev/binder")&&!pre(g,"/dev/hwbinder")&&!pre(g,"/dev/vndbinder")&&!eq(g,"/dev/null")&&!eq(g,"/dev/urandom")&&!eq(g,"/dev/random")&&!eq(g,"/dev/ashmem")&&!eq(g,"/dev/kmsg")&&!pre(g,"/dev/unix/")&&!pre(g,"/dev/memcg")&&!pre(g,"/dev/__parameters__/")&&!eq(g,"/dev/access_token_id")&&!eq(g,"/dev/code_sign");
@@ -171,10 +176,13 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
       return r;
     }
     r=sc(29,x[0],x[1],x[2]);
+    if(cmd==0xc0285100u&&!r&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ u32 v[10]; memcpy(v,(const void*)x[2],40); const u32 f=hvgr_family(v[0]); __atomic_store_n(&hvgr_gpu,f,__ATOMIC_RELEASE); static u32 told;
+      if(!__atomic_exchange_n(&told,1,__ATOMIC_RELAXED))say("msh: hvgr gpu prog=%s pid=%d id=%x version=%x family=%d driver=%d%s cores=%x mmu=%x threads=%x\n",prog?prog:"?",(u64)sc(N_getpid),(u64)v[0],(u64)v[1],(u64)f,(u64)hvgr_umd,hvgr_umd&&f&&!hvgr_fits()?" (DOES NOT FIT)":"",(u64)v[3],(u64)v[5],(u64)v[6]); }
     if(softq){ static u32 nq; if(__atomic_fetch_add(&nq,1,__ATOMIC_RELAXED)<16)say("msh: hvgr softq prog=%s pid=%d dir=%d entry_size=%d nums=%d = %d\n",prog?prog:"?",(u64)sc(N_getpid),(u64)sq[0],(u64)sq[1],(u64)sq[2],r); }
     if(hvgr_on){ static u32 na,ne; bool err=r<0&&r!=-EAGAIN&&r!=-EINTR;
       // Optional HarmonyOS 6/7 (CONFIG_LIBLINUX / 2D MCU / GPU info / DM 0x0c) ioctls absent on 4.x/EMUI 5.10 kernels.
-      bool opt=r==-EINVAL&&(cmd==0xc0205107u||cmd==0xc0045108u||cmd==0x40045109u||cmd==0xc080510au||cmd==0x4080510cu);
+      // The kernel's driver answers every call it does not know with EINVAL once it is configured, and with EPERM before; HarmonyOS 7's asks for 0xc080510a first thing. A driver for another family is not helped along: its programs could hang the GPU
+      bool opt=(r==-EINVAL||(r==-EPERM&&hvgr_fits()))&&(cmd==0xc0205107u||cmd==0xc0045108u||cmd==0x40045109u||cmd==0xc080510au||cmd==0x4080510cu);
       if((opt||__atomic_load_n(&na,__ATOMIC_RELAXED)<80||(err&&__atomic_load_n(&ne,__ATOMIC_RELAXED)<64))&&dev_hvgr(x[0])){
         bool log=__atomic_fetch_add(&na,1,__ATOMIC_RELAXED)<80||(err&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<64);
         if(opt){
@@ -226,6 +234,7 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
     memset((void*)x[3],0,sizeof(Quota)); return 0; }
   case 56:{ const char*g=(const char*)x[1]; if(ns&&ns->rl&&ids.e>=10000&&g&&g[0]=='/'&&!g[1]&&!(x[2]&010000000))return -13; /* an app may pass through its root directory but not list it; the UI framework tells by this whether its files are unpacked */
     if(g&&(pre(g,"/dev/")||pre(g,"/sys/fs/selinux/")||pre(g,"/proc/"))){ i64 r=dev_open(g,(int)x[2]); if(r!=-ENOENT)return r; } Path p1; if(int e=tr(g,p1,(x[2]&3)!=0))return e; i64 r=sc(56,x[0],(u64)p1.p,x[2],x[3]);
+    if(r>=0&&g&&has(g,"/vulkan.hvgr_v"))hvgr_driver(g);
     if(r==-13&&(x[2]&3)&&g&&(eq(g,"/dev/ion")||pre(g,"/dev/dma_heap/"))){ r=sc(56,x[0],(u64)p1.p,x[2]&~3ul,x[3]); static u32 ni; if(__atomic_fetch_add(&ni,1,__ATOMIC_RELAXED)<20)say("msh: open %s (%s ro) prog=%s pid=%d = %d\n",g,p1.p,prog?prog:"?",(u64)sc(N_getpid),r); }
     else if(g&&(pre(g,"/dev/hvgr")||pre(g,"/dev/dma_heap")||eq(g,"/dev/ion"))){ if(r>=0&&pre(g,"/dev/hvgr"))__atomic_store_n(&hvgr_seen,true,__ATOMIC_RELEASE); static u32 nh; if(__atomic_fetch_add(&nh,1,__ATOMIC_RELAXED)<32)say("msh: open %s (%s) prog=%s pid=%d fl=%x = %d\n",g,p1.p,prog?prog:"?",(u64)sc(N_getpid),x[2],r); }
     else if(g&&rs_trace(g)){ static u32 nr; if(__atomic_fetch_add(&nr,1,__ATOMIC_RELAXED)<200)say("msh: rs open %s = %d\n",g,r); }

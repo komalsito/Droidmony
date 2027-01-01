@@ -190,12 +190,12 @@ private fun hint0(p: Pack) = p.offer?.name ?: p.model.substringBefore(';').ifEmp
 
 /** A container on its way: how far, how fast, which step. */
 @Composable fun JobPage(j: Job, back: () -> Unit, open: (String) -> Unit) { val l = LocalLive.current; val power = rememberPower(); var stop by remember { mutableStateOf(false) }; val s = MaterialTheme.colorScheme; val bad = j.error != null; val h = ButtonDefaults.MediumContainerHeight
-    if (stop) Sure(t(R.string.stop), t(R.string.what_has_been_made_so), t(R.string.stop_create), true, { stop = false }) { j.stop = true }
+    if (stop) Sure(t(R.string.stop), t(if (j.what != null) R.string.the_container_stays_as_it else R.string.what_has_been_made_so), t(R.string.stop_create), j.what == null, { stop = false }) { j.stop = true }
     LaunchedEffect(j.done) { if (j.done) l.look() }
-    Page(j.title, back, if (j.big) t(R.string.creating_the_container) else null) { p -> Column(p) {
+    Page(j.title, back, if (j.big) t(j.what ?: R.string.creating_the_container) else null) { p -> Column(p) {
         Surface(Modifier.fillMaxWidth(), RoundedCornerShape(36.dp), if (bad) s.errorContainer else s.primaryContainer) { Column(Modifier.padding(24.dp).fillMaxWidth(), Arrangement.spacedBy(20.dp)) {
             if (j.running) Row(verticalAlignment = Alignment.CenterVertically) { Ring(j.whole, 112.dp); Spacer(Modifier.width(24.dp)); Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) { Text(if (j.waiting) t(R.string.waiting_for_the_network) else jobLeft(j) ?: jobLine(j), style = MaterialTheme.typography.headlineSmallEmphasized); if (j.speed > 0) Text("${Meter.size(j.speed)}/s", style = MaterialTheme.typography.bodyLarge) } }
-            else Head(if (j.done) t(R.string.ready) else if (j.error == "stopped") t(R.string.stopped) else t(R.string.could_not_be_created), if (j.error == "stopped") "" else j.error ?: t(R.string.can_be_started_now), { if (bad) Sign(R.drawable.ic_error, modifier = Modifier.size(48.dp)) else Face(j.kind, true) })
+            else Head(if (j.done) t(R.string.ready) else if (j.error == "stopped") t(R.string.stopped) else t(if (j.what != null) R.string.did_not_work else R.string.could_not_be_created), if (j.error == "stopped") "" else j.error ?: t(R.string.can_be_started_now), { if (bad) Sign(R.drawable.ic_error, modifier = Modifier.size(48.dp)) else Face(j.kind, true) })
             if (j.running) StepList(j.steps, j.step) { if (it == j.step) j.detail.ifEmpty { null } else null }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { val d = j.device?.let { l.device(it) }
                 if (j.running) FilledTonalButton({ stop = true }, modifier = Modifier.weight(1f).heightIn(h), enabled = !j.stop, shapes = ButtonDefaults.shapesFor(h)) { Sign(R.drawable.ic_close); Spacer(Modifier.width(8.dp)); Text(if (j.stop) t(R.string.stopping) else t(R.string.stop_2)) }

@@ -6,10 +6,12 @@
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
+#include <fcntl.h>
 #include <jni.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/uio.h>
 #include <unistd.h>
 typedef uint32_t u32; typedef uint64_t u64;
@@ -22,6 +24,8 @@ static int written(){ FILE*f=fopen("/proc/self/maps","re"); if(!f)return -1; sta
   while(fgets(l,sizeof l,f)){ u64 a,e; char p[8]; if(!strstr(l,"/dev/kgsl-3d0")||sscanf(l,"%lx-%lx %7s",&a,&e,p)!=3||p[0]!='r')continue; if(e-a>16<<20)continue; /* pictures, not commands */
     for(;a<e;a+=PART){ iovec to={b,PART},from={(void*)a,e-a<PART?e-a:(size_t)PART}; ssize_t r=process_vm_readv(getpid(),&to,1,&from,1,0); if(r>0)look(b,r/4,with,without); } }
   fclose(f); return with>without?1:without?0:-1; }
+// What HUAWEI's GPU says it is: the first number of HVGR_IOCTL_VERSION, 40 bytes. 0: there is none, or it does not answer.
+extern "C" JNIEXPORT jint JNICALL Java_moe_n4tsu_ash_Gpu_maleoon(JNIEnv*,jclass){ int f=open("/dev/hvgr0",O_RDWR|O_CLOEXEC); if(f<0)return 0; unsigned v[10]={}; int r=ioctl(f,(int)0xc0285100u,v); close(f); return r?0:(jint)v[0]; }
 // 1: Android's driver sets the bit, 0: it does not, -1: another GPU, or not known. The display is the one Android's own drawing uses, so it is not closed
 extern "C" JNIEXPORT jint JNICALL Java_moe_n4tsu_ash_Gpu_hint(JNIEnv*,jclass){ EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY); if(!eglInitialize(d,nullptr,nullptr))return -1;
   EGLConfig c; EGLint n=0; const EGLint want[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,EGL_NONE},size[]={EGL_WIDTH,16,EGL_HEIGHT,16,EGL_NONE},two[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE}; if(!eglChooseConfig(d,want,&c,1,&n)||!n)return -1;

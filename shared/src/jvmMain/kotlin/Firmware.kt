@@ -257,8 +257,9 @@ object Firmware {
     /**
      * Goes through the package once from front to back and hands over each wanted image as a file, checked against the sum in the package; what is not needed is not even written.
      * `take` gets the file and has to delete it. Places full of zeros take no room.
+     * `only`: fewer of them; what comes after the last one is not read. `sizes` is told beforehand how large they are together.
      */
-    fun unpack(s: Source, p: Pack, dir: File, progress: (Long) -> Unit, take: (String, File) -> Unit) {
+    fun unpack(s: Source, p: Pack, dir: File, progress: (Long) -> Unit, only: Collection<String> = wanted, sizes: (Long) -> Unit = {}, take: (String, File) -> Unit) {
         val z = Inflater(true); val inb = ByteArray(1 shl 18); val out = ByteArray(1 shl 20); var pos = 0L; var used = 0L; var head = ByteArrayOutputStream(); var plan: MutableList<Part>? = null; val sum = MessageDigest.getInstance("SHA-256"); var f: RandomAccessFile? = null; var file: File? = null
         fun give(b: ByteArray, o: Int, n: Int, from: Long) { val l = plan!!; val end = from + n
             while (l.isNotEmpty() && l[0].at < end) { val w = l[0]; if (f == null) { file = File(dir, w.name + ".image").also { it.delete() }; f = RandomAccessFile(file!!, "rw"); f!!.setLength(w.size); sum.reset() }
@@ -267,7 +268,7 @@ object Firmware {
                 if (w.at + w.size > end) return; f!!.close(); f = null; if (sum.digest().joinToString("") { "%02x".format(it) } != w.sha) { file!!.delete(); throw IOException("${w.name}: damaged (its sum is wrong)") }; l.removeAt(0); take(w.name, file!!) } }
         try { s.open(p.at).use { i -> while (plan == null || plan!!.isNotEmpty()) { if (z.needsInput()) { val k = i.read(inb, 0, minOf(inb.size.toLong(), p.packed - used).toInt()); if (k <= 0) throw EOFException("the package is cut off"); used += k; z.setInput(inb, 0, k); progress(used) }
             val n = z.inflate(out); if (n == 0) { if (z.finished()) throw EOFException("the package is cut off"); continue }
-            if (plan == null) { head.write(out, 0, n); if (head.size() < 65536) { pos += n; continue }; val h = head.toByteArray(); head = ByteArrayOutputStream(); val all = parts(h, p.size); plan = all.filter { it.name in wanted }.toMutableList(); if (listOf("system", "vendor", "sys_prod", "chip_prod").any { x -> all.none { it.name == x } }) throw IOException("not a full package of HarmonyOS"); give(h, 0, h.size, 0) } else give(out, 0, n, pos)
+            if (plan == null) { head.write(out, 0, n); if (head.size() < 65536) { pos += n; continue }; val h = head.toByteArray(); head = ByteArrayOutputStream(); val all = parts(h, p.size); plan = all.filter { it.name in only }.toMutableList(); sizes(plan!!.sumOf { it.size }); if (listOf("system", "vendor", "sys_prod", "chip_prod").any { x -> all.none { it.name == x } }) throw IOException("not a full package of HarmonyOS"); give(h, 0, h.size, 0) } else give(out, 0, n, pos)
             pos += n } } } catch (e: java.util.zip.DataFormatException) { throw IOException("the package is damaged") } finally { z.end(); try { f?.close() } catch (e: IOException) { } }
     }
     private fun empty(b: ByteArray, o: Int, n: Int): Boolean { if (b[o].toInt() != 0 || b[o + n - 1].toInt() != 0 || b[o + n / 2].toInt() != 0) return false; for (i in o until o + n) if (b[i].toInt() != 0) return false; return true }

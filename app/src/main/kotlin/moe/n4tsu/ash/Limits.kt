@@ -55,6 +55,8 @@ object Limits {
     val chip: String = listOf(Build.SOC_MANUFACTURER.replace("QTI", "Qualcomm"), Build.SOC_MODEL).filter { it.isNotBlank() && it != Build.UNKNOWN }.joinToString(" ").ifEmpty { listOf(Build.HARDWARE, Build.BOARD).firstOrNull { it.isNotBlank() && it != Build.UNKNOWN } ?: "" }
     /** An Adreno, a Mali, or (experimental) Huawei Maleoon / HVGR can draw it: /dev/kgsl-3d0, /dev/mali0, or /dev/hvgr0. */
     val hvgr = !java.io.File("/dev/mali0").exists() && !java.io.File("/dev/kgsl-3d0").exists() && java.io.File("/dev/hvgr0").exists()
+    /** Which Maleoon it is, where HarmonyOS draws with the driver of its firmware: only one made for this family will do. Null: another GPU, or not known. */
+    val maleoon: String? by lazy { if (hvgr) Gpu.family() else null }
     val gpu = java.io.File("/dev/mali0").exists() || Build.SOC_MANUFACTURER.let { it.equals("QTI", true) || it.equals("Qualcomm", true) } || java.io.File("/dev/kgsl-3d0").exists() || hvgr
     val kernel: String = android.system.Os.uname().release
     /** Linux 4.19: the runtime puts programs at fixed places with MAP_FIXED_NOREPLACE (4.17), and learns of a dead process by pidfd_open, which Qualcomm's 4.19 has. */

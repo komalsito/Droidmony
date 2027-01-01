@@ -738,6 +738,21 @@
     <string name="the_gpu_cannot_be_used">HarmonyOS cannot draw its screen, because the GPU driver does not support the GPU of the phone. A newer Droidmony may support it.</string>
     <!-- %1$s: maker and name of the chip -->
     <string name="the_gpu_driver_does_not">The GPU driver in Droidmony does not support the GPU of the %1$s.</string>
+    <string name="the_gpu_driver_does_not_fit">The GPU driver does not fit</string>
+    <!-- %1$s: name of a family of GPUs, like v300 -->
+    <string name="the_firmware_of_this_container">The firmware of this container has the driver for another GPU. This device needs the one for %1$s, and HarmonyOS cannot draw its screen without it.</string>
+    <!-- %1$s: name of a machine, like Pura 80 Ultra -->
+    <string name="get_the_right_one_from">Get the right one out of the firmware of the %1$s</string>
+    <!-- %1$s: name of a family of GPUs, like v300 -->
+    <string name="no_firmware_with_a_driver">No firmware with a driver for this GPU (%1$s) is known yet.</string>
+    <!-- %1$s: name of a family of GPUs, like v300 -->
+    <string name="harmonyos_was_not_started_this">HarmonyOS was not started: the firmware of this container has the driver for another GPU, and this device needs the one for %1$s. Tap “The GPU driver does not fit” on the container\'s page to get it. Apps and data are still there.</string>
+    <string name="fetching_the_gpu_driver">Fetching the GPU driver</string>
+    <!-- %1$s: name of a machine, like Pura 80 Ultra; %2$s: size, like 13.6 GB -->
+    <string name="the_driver_is_taken_out_of">It is taken out of the firmware of the %1$s. Up to %2$s are downloaded for it, so use Wi-Fi. Only the driver is kept; the container\'s apps and data stay as they are.</string>
+    <string name="the_gpu_cannot_be_told">Droidmony cannot tell which GPU this device has.</string>
+    <string name="the_container_stays_as_it">The container stays as it was.</string>
+    <string name="did_not_work">That did not work</string>
     <string name="a_needed_program_keeps_ending">A program that HarmonyOS needs to start has crashed, so the start was stopped. Apps and data are still there.\n\nIf it happens every time, save all logs on the container\'s “Logs” page and report it on GitHub.</string>
     <!-- %1$s: name of a program; %2$s: how it ended, like signal 11 -->
     <string name="ended_with">%1$s ended unexpectedly (%2$s).</string>
