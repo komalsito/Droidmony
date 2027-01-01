@@ -1,0 +1,17 @@
+// The larger import call of HUAWEI's newer GPU drivers, answered by a kernel that knows the small one (runtime/hvgr.h). On any computer: clang++ -std=c++20 tests/hvgr.cc -o /tmp/hvgr && /tmp/hvgr
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "../runtime/hvgr.h"
+static unsigned long refused; static int calls; static HvgrImport1 seen;
+static long kernel(unsigned cmd,void*p){ calls++; assert(cmd==HVGR_IMPORT1); memcpy(&seen,p,32); if(seen.attribute&refused||!seen.pages)return -12; if(seen.fd<0)return -9; unsigned long out[2]={ 0x7000001000,0x7000002000 }; memcpy((char*)p+8,out,16); return 0; }
+int main(){
+  // as a Maleoon 920's driver asked for the screen of a MatePad Pro; what is behind the one file is left over from before
+  unsigned long w[11]={ 0x3000030,0x13cf,0x1600000001,0x718d67ae48,1,2,3,4,5,6,7 }; HvgrImport m; memcpy(&m,w,88); assert(m.count==1&&m.fd[0]==0x16&&m.pages==0x13cf);
+  unsigned known=0; assert(!hvgr_import(m,known,kernel)&&calls==1&&known==0); assert(seen.attribute==0x3000030&&seen.gva==0&&seen.pages==0x13cf&&seen.fd==0x16); unsigned long o[11]; memcpy(o,&m,88); assert(o[0]==0x3000030&&o[1]==0x7000001000&&o[2]==0x7000002000&&!memcmp(o+3,w+3,64));
+  // a kernel that refuses what it does not know: asked once without, and from then on at once
+  refused=0x3000000; calls=0; memcpy(&m,w,88); assert(!hvgr_import(m,known,kernel)&&calls==2&&known==1&&seen.attribute==0x30); calls=0; memcpy(&m,w,88); assert(!hvgr_import(m,known,kernel)&&calls==1);
+  refused=~0x3fffful; known=0; calls=0; w[0]=0x3800033; memcpy(&m,w,88); assert(!hvgr_import(m,known,kernel)&&calls==3&&known==2&&seen.attribute==0x33);
+  // what cannot be done leaves everything as it was
+  refused=~0ul; known=0; memcpy(&m,w,88); assert(hvgr_import(m,known,kernel)==-12&&!memcmp(&m,w,88)&&known==0); refused=0; m.fd[0]=-1; calls=0; assert(hvgr_import(m,known,kernel)==-9&&calls==1); m.count=2; calls=0; assert(hvgr_import(m,known,kernel)==-22&&!calls); m.count=0; assert(hvgr_import(m,known,kernel)==-22);
+  puts("hvgr: ok"); }

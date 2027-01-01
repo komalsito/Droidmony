@@ -1,5 +1,6 @@
 // The system calls that must not reach Android's kernel as they are: paths, identity, mounts, programs, signals.
 #include "arena.h"
+#include "hvgr.h"
 // ---- paths ---- HarmonyOS' "/" is the folder ROOT. Its own absolute links were made relative when it was unpacked, so the kernel follows them.
 static const char*const realdev[]={"null","zero","full","random","urandom","tty","ptmx","fd","stdin","stdout","stderr","kgsl-3d0","hvgr0","ion","mali0","dma_heap","dma_heap/system","dma_heap/system-uncached",0};
 // the kernel may know ROOT by another name (an app's /data/user/0/X is /data/data/X): its answers have that one
@@ -90,8 +91,8 @@ static bool hvgr_seen;
 static u32 hvgr_gpu,hvgr_umd;
 static u32 hvgr_family(u32 id){ const u32 arch=id>>28,model=id>>16&15; return arch==1?(model<2?200+10*model:model==2?211:0):arch==2?(model<2?300+10*model:model==2?350:0):0; }
 static void hvgr_driver(const char*g){ static const char k[]="/vulkan.hvgr_v"; for(;*g;g++)if(pre(g,k)){ u32 n=0; for(g+=sizeof k-1;*g>='0'&&*g<='9';g++)n=n*10+(u32)(*g-'0'); __atomic_store_n(&hvgr_umd,n,__ATOMIC_RELEASE); return; } }
-// The app says in /vendor/etc/msh_gpu for which GPU the driver is right, where its name does not (Maleoon.kt)
-static u32 hvgr_mark(){ static u32 m=~0u; u32 v=__atomic_load_n(&m,__ATOMIC_ACQUIRE); if(v!=~0u)return v; v=0; Path a; char b[8]; if(!tr("/vendor/etc/msh_gpu",a)){ const i64 f=sc(N_openat,-100,(u64)a.p,0x80000,0); if(f>=0){ const i64 n=sc(N_read,f,(u64)b,sizeof b); sc(N_close,f); for(i64 k=0;k<n&&b[k]>='0'&&b[k]<='9';k++)v=v*10+(u32)(b[k]-'0'); } } __atomic_store_n(&m,v,__ATOMIC_RELEASE); return v; }
+// The app says in /vendor/etc/msh_gpu for which GPU the driver is right, where its name does not (Maleoon.kt). An app of HarmonyOS does not see that folder, so it is looked at from outside first
+static u32 hvgr_mark(){ static u32 m=~0u; u32 v=__atomic_load_n(&m,__ATOMIC_ACQUIRE); if(v!=~0u)return v; v=0; char b[8]; i64 f; { static const char at[]="/vendor/etc/msh_gpu"; char h[300]; memcpy(h,root,rootlen); memcpy(h+rootlen,at,sizeof at); f=sc(N_openat,-100,(u64)h,0x80000,0); if(f<0){ Path a; if(!tr(at,a))f=sc(N_openat,-100,(u64)a.p,0x80000,0); } } { if(f>=0){ const i64 n=sc(N_read,f,(u64)b,sizeof b); sc(N_close,f); for(i64 k=0;k<n&&b[k]>='0'&&b[k]<='9';k++)v=v*10+(u32)(b[k]-'0'); } } __atomic_store_n(&m,v,__ATOMIC_RELEASE); return v; }
 static bool hvgr_fits(){ const u32 g=__atomic_load_n(&hvgr_gpu,__ATOMIC_ACQUIRE),d=__atomic_load_n(&hvgr_umd,__ATOMIC_ACQUIRE); return g&&(hvgr_mark()==g||(d&&(d==g||(d==210&&g==211)))); }
 static bool has(const char*s,const char*k){ for(;*s;s++){ const char*a=s,*b=k; while(*b&&*a==*b)a++,b++; if(!*b)return true; } return false; }
 static bool rs_trace(const char*g){ static int is_rs; if(!is_rs)is_rs=(prog&&eq(prog,"/system/bin/render_service"))?1:-1; if(is_rs<0||!g)return false;
@@ -177,6 +178,12 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
       }
       return r;
     }
+    if(cmd==HVGR_IMPORT&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ static u32 one,known,n,ne; u64 in[11]; memcpy(in,(const void*)x[2],88);
+      r=__atomic_load_n(&one,__ATOMIC_ACQUIRE)?-EINVAL:sc(29,x[0],x[1],x[2]); if(r!=-EINVAL)return r;
+      HvgrImport m; memcpy(&m,in,88); u32 k=__atomic_load_n(&known,__ATOMIC_RELAXED); r=hvgr_import(m,k,[&](u32 c,void*a){ return sc(29,x[0],c,(u64)a); });
+      if(!r){ __atomic_store_n(&known,k,__ATOMIC_RELAXED); __atomic_store_n(&one,1,__ATOMIC_RELEASE); memcpy((void*)x[2],&m,88); } const u64*o=(const u64*)&m;
+      if(__atomic_fetch_add(&n,1,__ATOMIC_RELAXED)<12||(r&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<12))say("msh: hvgr import88->32 prog=%s pid=%d in=%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x = %d (%d) out=%x,%x,%x\n",prog?prog:"?",(u64)sc(N_getpid),in[0],in[1],in[2],in[3],in[4],in[5],in[6],in[7],in[8],in[9],in[10],r,(u64)k,o[0],o[1],o[2]);
+      return r; }
     r=sc(29,x[0],x[1],x[2]);
     if(cmd==0xc0285100u&&!r&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ u32 v[10]; memcpy(v,(const void*)x[2],40); const u32 f=hvgr_family(v[0]); __atomic_store_n(&hvgr_gpu,f,__ATOMIC_RELEASE); static u32 told;
       if(!__atomic_exchange_n(&told,1,__ATOMIC_RELAXED))say("msh: hvgr gpu prog=%s pid=%d id=%x version=%x family=%d driver=%d%s cores=%x mmu=%x threads=%x\n",prog?prog:"?",(u64)sc(N_getpid),(u64)v[0],(u64)v[1],(u64)f,(u64)hvgr_umd,hvgr_umd&&f&&!hvgr_fits()?" (DOES NOT FIT)":"",(u64)v[3],(u64)v[5],(u64)v[6]); }
@@ -185,8 +192,9 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
       // Optional HarmonyOS 6/7 (CONFIG_LIBLINUX / 2D MCU / GPU info / DM 0x0c) ioctls absent on 4.x/EMUI 5.10 kernels.
       // The kernel's driver answers every call it does not know with EINVAL once it is configured, and with EPERM before; HarmonyOS 7's asks for 0xc080510a first thing. A driver for another family is not helped along: its programs could hang the GPU
       bool opt=(r==-EINVAL||(r==-EPERM&&hvgr_fits()))&&(cmd==0xc0205107u||cmd==0xc0045108u||cmd==0x40045109u||cmd==0xc080510au||cmd==0x4080510cu);
-      if((opt||__atomic_load_n(&na,__ATOMIC_RELAXED)<80||(err&&__atomic_load_n(&ne,__ATOMIC_RELAXED)<64))&&dev_hvgr(x[0])){
-        bool log=__atomic_fetch_add(&na,1,__ATOMIC_RELAXED)<80||(err&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<64);
+      static u32 met[64]; const u32 kind=(cmd>>8&7)<<8|(cmd&255); const bool fresh=(cmd>>8&255)-0x51u<7&&!(__atomic_load_n(&met[kind>>5],__ATOMIC_RELAXED)>>(kind&31)&1); // each call at least once in the log
+      if((opt||fresh||__atomic_load_n(&na,__ATOMIC_RELAXED)<80||(err&&__atomic_load_n(&ne,__ATOMIC_RELAXED)<64))&&dev_hvgr(x[0])){ if(fresh)__atomic_fetch_or(&met[kind>>5],1u<<(kind&31),__ATOMIC_RELAXED);
+        bool log=__atomic_fetch_add(&na,1,__ATOMIC_RELAXED)<80||fresh||(err&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<64);
         if(opt){
           u64 w[4]={}; if(cmd==0x4080510cu&&x[2]>=4096)kread(x[2],w,32);
           if(x[2]){ if(cmd==0xc0205107u)*(u32*)(x[2]+24)=0; else if(cmd==0xc0045108u)*(u32*)x[2]=0; else if(cmd==0xc080510au)memset((void*)x[2],0,128); }
