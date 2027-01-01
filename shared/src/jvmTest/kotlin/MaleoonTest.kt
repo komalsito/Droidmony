@@ -55,10 +55,20 @@ class MaleoonTest {
         val e = computer("pc2"); Maleoon.graft(r, e, "v300"); assertContentEquals(File(p, "$lib/vulkan.hvgr_v300.so").readBytes(), File(e, "root/$lib/vulkan.hvgr_v300.so").readBytes()) }
 
     @Test fun refused() { val c = computer("pc"); val r = File(c, "root"); val before = r.walk().filter { it.isFile }.map { it.path to it.readText() }.toSet()
-        assertFailsWith<IOException> { Maleoon.graft(phone(), c, "v350") }; val bare = phone("bare"); File(bare, icd).deleteRecursively(); assertFailsWith<IOException> { Maleoon.graft(bare, c, "v300") }
+        val hollow = phone("hollow"); File(hollow, "$lib/vulkan.hvgr_v300.so").delete(); assertFailsWith<IOException> { Maleoon.graft(hollow, c, "v300") }; val bare = phone("bare"); File(bare, icd).deleteRecursively(); assertFailsWith<IOException> { Maleoon.graft(bare, c, "v300") }
+        val ours = phone("ours"); File(ours, icd).deleteRecursively(); ours.put("$icd/tu.json", """{"ICD":{"library_path":"/vendor/lib64/passthrough/vulkan.tu.so"}}"""); assertFailsWith<IOException> { Maleoon.graft(ours, c, "v300") } // Droidmony's own driver is none of HUAWEI's
         assertEquals(before, r.walk().filter { it.isFile }.map { it.path to it.readText() }.toSet()); assertFalse(File(c, "driver.was").exists())
         // a container that uses another one's system is left alone: that one has to be helped
         val other = File(d, "other"); File(other, "root/vendor").mkdirs(); Files.createSymbolicLink(File(other, "root/vendor/lib64").toPath(), File(r, "vendor/lib64").toPath()); assertFailsWith<IOException> { Maleoon.graft(phone(), other, "v300") }; assertEquals(before, r.walk().filter { it.isFile }.map { it.path to it.readText() }.toSet()) }
+
+    /** HUAWEI does not name every driver like the GPU: the phone has the same GPU, so the one its list names is taken, and the container is marked. */
+    @Test fun otherName() { val c = computer("pc"); val r = File(c, "root"); val p = File(d, "named"); p.put("$icd/vulkan_driver_v200.json", list("v200")); p.put("$lib/vulkan.hvgr_v200.so", library("libhvgr_v200.so")); p.put("$lib/libhvgr_v200.so", library("libc.so")); p.put("$lib/libOpenCL_impl.so", library("libmaleoon_v200.so")); p.put("$lib/libmaleoon_v200.so", library())
+        assertFalse(Maleoon.fits(r, "v300")); assertFalse(Maleoon.fits(p, "v300")); assertTrue(Maleoon.fits(p, "v200")); val g = Maleoon.graft(p, c, "v300"); assertEquals(emptyList(), g.missing)
+        for (n in listOf("$lib/vulkan.hvgr_v200.so", "$lib/libhvgr_v200.so", "$lib/libOpenCL_impl.so", "$lib/libmaleoon_v200.so", "$icd/vulkan_driver_v200.json")) assertTrue(File(r, n).isFile, n); assertEquals(listOf("vulkan_driver_v200.json"), File(r, icd).list()!!.toList())
+        assertTrue(Maleoon.fits(r, "v300")); assertFalse(Maleoon.fits(r, "v350")); assertEquals("300\n", r.text(Maleoon.MARK)); Maleoon.graft(p, c, "v300"); assertFalse(File(c, "driver.was/${Maleoon.MARK}").exists())
+        p.put("$icd/second.json", list("v210")); val e = computer("pc2"); assertTrue("v200" in assertFailsWith<IOException> { Maleoon.graft(p, e, "v300") }.message!!); assertFalse(Maleoon.fits(File(e, "root"), "v300"))
+        p.put("$icd/third.json", list("v300")); p.put("$lib/vulkan.hvgr_v300.so", library()); assertTrue("$lib/vulkan.hvgr_v300.so" in Maleoon.graft(p, e, "v300").files) }
+    @Test fun marked() { val r = phone(); Maleoon.mark(r, "v300"); assertFalse(File(r, Maleoon.MARK).exists()); Maleoon.mark(r, "v310"); assertTrue(Maleoon.fits(r, "v310")); assertEquals(listOf("v300"), File(d, "hw").let { it.put("vulkan.hvgr_v300.so", ""); Maleoon.drivers(it) }) }
 
     /** One folder of libraries can be another name of the next, in the phone as in the computer: each library comes once, and to where it really is. */
     @Test fun linkedFolders() { val c = computer("pc"); val r = File(c, "root"); val p = phone(); for (x in listOf(r, p)) { File(x, "vendor/lib64/chipsetsdk").mkdirs(); Files.createSymbolicLink(File(x, "vendor/lib64/chipset-sdk").toPath(), File("chipsetsdk").toPath()) }

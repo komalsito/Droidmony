@@ -69,7 +69,7 @@ object Installer {
     fun wipe(f: File) { var bad: IOException? = null; if (!link(f) && f.isDirectory) { try { enter(f) } catch (e: ErrnoException) { }; f.listFiles()?.forEach { try { wipe(it) } catch (e: IOException) { bad = bad ?: e } } }; if (!f.delete() && (f.exists() || link(f))) throw bad ?: IOException("cannot delete ${f.name}") }
 
     /** What an interrupted creation or removal has left: folders that never became a device, or no longer are one. */
-    fun tidy(c: Context) { if (jobs.any { it.running }) return; LanDrop.tidy(c); c.cacheDir.listFiles()?.filter { it.name.startsWith("msh-") && it.name.endsWith(".tar") }?.forEach { it.delete() }; val rest = c.filesDir.listFiles()?.filter { it.name.startsWith("part.") || it.name.startsWith("gone.") } ?: return; if (rest.isNotEmpty()) worker.execute { rest.forEach { try { wipe(it) } catch (e: IOException) { } } } }
+    fun tidy(c: Context) { if (jobs.any { it.running }) return; LanDrop.tidy(c); c.cacheDir.listFiles()?.filter { it.name.startsWith("msh-") && it.name.endsWith(".tar") }?.forEach { it.delete() }; val old = System.currentTimeMillis() - 7 * 86_400_000L; val rest = c.filesDir.listFiles()?.filter { it.name.startsWith("part.") || it.name.startsWith("gone.") || it.name.startsWith("gpu.") && it.lastModified() < old } ?: return; if (rest.isNotEmpty()) worker.execute { rest.forEach { try { wipe(it) } catch (e: IOException) { } } } }
 
     /**
      * A new container out of an update package. The package is read once from front to back, from the server or the file, and never stored: each image lies on the phone only until its files are taken out,
@@ -177,7 +177,9 @@ object Installer {
     }
 
     /** The family of this device's Maleoon GPU, if the container has no driver for it: then HarmonyOS cannot draw, and the wrong one is better not tried. Null: all is well, or it cannot be told. */
-    fun misfit(c: Context, id: String): String? = Limits.maleoon?.takeIf { it !in Maleoon.of(Store.root(c, id)) }
+    fun misfit(c: Context, id: String): String? = Limits.maleoon?.takeIf { !fits(c, id, it) }
+    /** The driver of a firmware that is a machine's with this very GPU fits too, whatever it is called. */
+    private fun fits(c: Context, id: String, family: String) = Maleoon.fits(Store.root(c, id), family) || Maleoon.donor(family).let { o -> val d = Store.all(c).firstOrNull { it.id == id }; o != null && Record.read(Store.folder(c, d?.base ?: id))[Record.SOURCE] == o.id }
     /** Left out of the vendor's image on the way to the driver: large, and never a part of it. */
     private val notGpu = (listOf("camera", "models", "smartisp", "audio", "firmware", "nfc", "gnss").map { "etc/$it" } + listOf("app", "bin", "lib", "firmware", "modem", "modem_fw", "anco_spec", "rfs")).joinToString("\n") { "/vendor/$it" }
     /**
@@ -191,7 +193,7 @@ object Installer {
         return go(j, { if (root.exists()) wipe(root); if (!whole.exists() && part.exists()) wipe(part) }) {
             at(0); val family = Limits.maleoon ?: throw IOException(say(R.string.the_gpu_cannot_be_told)); var from: File? = null; var source = ""
             fun idle() { val on = Store.running(); if (on.containsKey(id) || Fleet.users(id, Store.all(c)).any { on.containsKey(it.id) }) throw IOException(say(R.string.switch_it_off_first)) }
-            try { idle(); if (root.exists()) wipe(root); val own = Store.all(c).firstOrNull { it.id != id && it.base != id && family in Maleoon.of(Store.root(c, it.id)) }
+            try { idle(); if (root.exists()) wipe(root); val own = Store.all(c).firstOrNull { it.id != id && it.base == null && fits(c, it.id, family) }
                 if (own != null) { from = Store.root(c, own.id); source = own.id } else { val o = Maleoon.donor(family) ?: throw IOException(say(R.string.no_firmware_with_a_driver, family)); source = o.id
                     if (Store.read(whole) != o.id || !image.isFile) { if (part.exists()) wipe(part); if (!part.mkdirs()) throw IOException("$part")
                         val firm = FirmwareStore.findMatch(FirmwareStore.scan(c), o, o.url)?.toFirm() ?: Firm(o.name, url = o.url)
@@ -203,7 +205,8 @@ object Installer {
                     val e = Maleoon.fetch { x -> android.os.ParcelFileDescriptor.open(image, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { Image.unpack(it.fd, x, "/vendor", root.path, notGpu, object : Image.Ear { override fun at(bytes: Long, name: String): Boolean { main.post { detail = name.substringAfterLast('/') }; return !stop } }) }.also { if (stop) throw Stopped() } }
                     if (e.isNotEmpty()) throw IOException("vendor: $e"); from = root }
                 at(2); idle(); val g = Maleoon.graft(from!!, Store.folder(c, id), family)
-                note.writeText("driver $family from $source\n" + g.files.joinToString("") { "file $it\n" } + g.missing.joinToString("") { "missing $it\n" }); for (x in g.missing) log("? $x"); if (part.exists()) wipe(part)
+                note.writeText("driver $family from $source\n" + g.files.joinToString("") { "file $it\n" } + g.missing.joinToString("") { "missing $it\n" }); for (x in g.missing) log("? $x")
+                note.appendText(Maleoon.seen(from!!).joinToString("") { "seen $it\n" }); if (root.exists()) wipe(root) // the image stays for some days (tidy): a later version may need more of it
             } catch (e: Exception) { if (e !is Stopped) try { note.writeText("driver $family from $source: failed, $e\n${e.stackTrace.take(6).joinToString("") { "  $it\n" }}" + (from?.let { Maleoon.seen(it).joinToString("") { x -> "seen $x\n" } } ?: "image ${image.length()}, free ${free(c)}\n")) } catch (x: IOException) { android.util.Log.w("msh", "$note", x) }; throw e }
         }
     }
@@ -437,6 +440,7 @@ object Installer {
             return Refusal(say(R.string.droidmony_needs_an_update), say(R.string.this_container_was_used_with, a, b), null, null, false)
         } catch (e: Exception) { android.util.Log.w("msh", "upgrade", e); val m = e.message ?: "$e"
             return Refusal(say(R.string.the_container_could_not_be), say(R.string.harmonyos_was_not_started_its), cause(m, say), plain(c, m), true) }
+        Limits.maleoon?.let { f -> if (fits(c, id, f)) try { Maleoon.mark(Store.root(c, id), f) } catch (e: IOException) { android.util.Log.w("msh", "mark", e) } }
         misfit(c, id)?.let { f -> return Refusal(say(R.string.the_gpu_driver_does_not_fit), say(R.string.harmonyos_was_not_started_this, f), null, null, false) }
         try { val sec = security(c, id); Signer.trust(sec, keys(c)); Signer.trustRoots(sec, trustedRoots(c)) } catch (e: Exception) { android.util.Log.w("msh", "trust", e) }
         ensureProfileDirs(Store.root(c, id)); return null }

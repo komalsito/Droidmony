@@ -90,7 +90,9 @@ static bool hvgr_seen;
 static u32 hvgr_gpu,hvgr_umd;
 static u32 hvgr_family(u32 id){ const u32 arch=id>>28,model=id>>16&15; return arch==1?(model<2?200+10*model:model==2?211:0):arch==2?(model<2?300+10*model:model==2?350:0):0; }
 static void hvgr_driver(const char*g){ static const char k[]="/vulkan.hvgr_v"; for(;*g;g++)if(pre(g,k)){ u32 n=0; for(g+=sizeof k-1;*g>='0'&&*g<='9';g++)n=n*10+(u32)(*g-'0'); __atomic_store_n(&hvgr_umd,n,__ATOMIC_RELEASE); return; } }
-static bool hvgr_fits(){ const u32 g=__atomic_load_n(&hvgr_gpu,__ATOMIC_ACQUIRE),d=__atomic_load_n(&hvgr_umd,__ATOMIC_ACQUIRE); return g&&d&&(d==g||(d==210&&g==211)); }
+// The app says in /vendor/etc/msh_gpu for which GPU the driver is right, where its name does not (Maleoon.kt)
+static u32 hvgr_mark(){ static u32 m=~0u; u32 v=__atomic_load_n(&m,__ATOMIC_ACQUIRE); if(v!=~0u)return v; v=0; Path a; char b[8]; if(!tr("/vendor/etc/msh_gpu",a)){ const i64 f=sc(N_openat,-100,(u64)a.p,0x80000,0); if(f>=0){ const i64 n=sc(N_read,f,(u64)b,sizeof b); sc(N_close,f); for(i64 k=0;k<n&&b[k]>='0'&&b[k]<='9';k++)v=v*10+(u32)(b[k]-'0'); } } __atomic_store_n(&m,v,__ATOMIC_RELEASE); return v; }
+static bool hvgr_fits(){ const u32 g=__atomic_load_n(&hvgr_gpu,__ATOMIC_ACQUIRE),d=__atomic_load_n(&hvgr_umd,__ATOMIC_ACQUIRE); return g&&(hvgr_mark()==g||(d&&(d==g||(d==210&&g==211)))); }
 static bool has(const char*s,const char*k){ for(;*s;s++){ const char*a=s,*b=k; while(*b&&*a==*b)a++,b++; if(!*b)return true; } return false; }
 static bool rs_trace(const char*g){ static int is_rs; if(!is_rs)is_rs=(prog&&eq(prog,"/system/bin/render_service"))?1:-1; if(is_rs<0||!g)return false;
   if(pre(g,"/dev/"))return !pre(g,"/dev/binder")&&!pre(g,"/dev/hwbinder")&&!pre(g,"/dev/vndbinder")&&!eq(g,"/dev/null")&&!eq(g,"/dev/urandom")&&!eq(g,"/dev/random")&&!eq(g,"/dev/ashmem")&&!eq(g,"/dev/kmsg")&&!pre(g,"/dev/unix/")&&!pre(g,"/dev/memcg")&&!pre(g,"/dev/__parameters__/")&&!eq(g,"/dev/access_token_id")&&!eq(g,"/dev/code_sign");
