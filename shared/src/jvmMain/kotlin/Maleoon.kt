@@ -35,12 +35,21 @@ object Maleoon {
     private fun own(name: String, family: String) = "hvgr" in name && "_v" !in name || Regex("[_.]$family(?=[._]|$)").containsMatchIn(name) || listOf("libEGL_impl", "libGLESv", "libOpenCL_impl", "libgralloc_priv").any { name.startsWith(it) }
     private fun there(f: File) = f.isFile || Files.isSymbolicLink(f.toPath())
     private fun names(dir: File) = dir.list()?.sorted() ?: emptyList()
+    /** Folders by these names that are there and are no links to one another (chipset-sdk may be one to chipsetsdk): each library then has one path. */
+    private fun real(root: File, l: List<String>) = l.filter { File(root, it).isDirectory && !Files.isSymbolicLink(File(root, it).toPath()) }
+
+    /** Takes what is needed out of the vendor's image: `unpack` gets a folder of it ("": all) and says "" or what went wrong. Only EROFS can be taken by the folder, of ext4 it is everything. */
+    fun fetch(unpack: (String) -> String): String { for (x in listOf("lib64", "etc")) { val e = unpack(x); if (e.startsWith("no folder")) return unpack(""); if (e.isNotEmpty()) return "$x: $e" }; return "" }
+
+    /** What a system has for its GPU, by name: for the log, when the driver was not found where it was looked for. */
+    fun seen(root: File): List<String> = listOf("vendor/lib64", "vendor/etc", "chip_prod/lib64").flatMap { d -> File(root, d).walk().filter { f -> val n = f.name.lowercase(); listOf("hvgr", "vulkan", "maleoon", "bisheng", "gralloc", "egl", "gles").any { it in n } }.map { it.relativeTo(root).invariantSeparatorsPath } }.sorted().take(120)
 
     /** `files`: what was brought, by path; `missing`: libraries the driver names that neither system has. */
     class Graft(val files: List<String>, val missing: List<String>)
 
     /** What has to come along from the system `from` for `family`, if it is to work in the system `to`; `kept`: files of `to` that are Droidmony's own and stay. */
     fun plan(from: File, to: File, family: String, kept: Set<String> = emptySet()): Graft {
+        val vendor = real(from, vendor); val folders = real(from, folders)
         val main = vendor.map { "$it/vulkan.hvgr_$family.so" }.firstOrNull { there(File(from, it)) } ?: throw IOException("no GPU driver $family in that firmware")
         val lists = names(File(from, ICD)).filter { it.endsWith(".json") && "vulkan.hvgr_$family.so" in File(from, "$ICD/$it").readText() }.ifEmpty { throw IOException("no GPU driver $family in that firmware's list") }
         val take = LinkedHashSet<String>(); val todo = ArrayDeque<String>(); val missing = LinkedHashSet<String>()
@@ -53,7 +62,7 @@ object Maleoon {
             if (Files.isSymbolicLink(f)) { val t = f.parent.resolve(Files.readSymbolicLink(f)).normalize(); if (!t.startsWith(from.toPath().normalize()) || !there(t.toFile())) continue
                 val q = from.toPath().normalize().relativize(t).toString(); if (!there(File(to, q)) || own(t.fileName.toString(), family)) want(q); continue }
             for (n in needed(f.toFile())) { if (take.any { it.substringAfterLast('/') == n }) continue
-                val at = folders.firstOrNull { there(File(from, "$it/$n")) }; val has = folders.any { there(File(to, "$it/$n")) }
+                val at = folders.firstOrNull { there(File(from, "$it/$n")) }; val has = Maleoon.folders.any { there(File(to, "$it/$n")) }
                 if (at != null && (!has || own(n, family))) want("$at/$n") else if (!has) missing += n } }
         return Graft(take.toList(), missing.filter { !it.startsWith("ld-musl") && it != "libc.so" })
     }
@@ -69,7 +78,9 @@ object Maleoon {
         val g = plan(from, root, family, laid); next.deleteRecursively()
         try {
             for (p in g.files) { val n = File(next, p); n.parentFile.mkdirs(); Files.copy(File(from, p).toPath(), n.toPath(), StandardCopyOption.COPY_ATTRIBUTES, java.nio.file.LinkOption.NOFOLLOW_LINKS) }
-            fun place(p: String): File { var f = root; for (x in p.split('/').dropLast(1)) { f = File(f, x); if (Files.isSymbolicLink(f.toPath())) throw IOException("a link on the way: $p") }; return File(root, p) }
+            // a folder may be a link to another one of the same system, but not lead out of it
+            val top = root.toPath().toRealPath()
+            fun place(p: String): File { var f = top; for (x in p.split('/').dropLast(1)) { f = f.resolve(x); if (Files.isSymbolicLink(f)) { f = try { f.toRealPath() } catch (e: IOException) { throw IOException("a link that leads nowhere: $p") }; if (!f.startsWith(top)) throw IOException("a link on the way: $p") } }; return f.resolve(p.substringAfterLast('/')).toFile() }
             fun away(p: String) { val f = place(p); val o = File(was, p); if (!there(f)) return; if (p in brought || there(o)) { Files.delete(f.toPath()); return }; o.parentFile.mkdirs(); Files.move(f.toPath(), o.toPath()) }
             fun note(l: Collection<String>) = list.writeText((listOf(family) + (brought + l).sorted()).joinToString("\n"))
             note(g.files.filter { !there(place(it)) }) // where the firmware has nothing of its own: should this be broken off, they are not taken for the firmware's

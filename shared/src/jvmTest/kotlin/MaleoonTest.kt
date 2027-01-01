@@ -60,6 +60,16 @@ class MaleoonTest {
         // a container that uses another one's system is left alone: that one has to be helped
         val other = File(d, "other"); File(other, "root/vendor").mkdirs(); Files.createSymbolicLink(File(other, "root/vendor/lib64").toPath(), File(r, "vendor/lib64").toPath()); assertFailsWith<IOException> { Maleoon.graft(phone(), other, "v300") }; assertEquals(before, r.walk().filter { it.isFile }.map { it.path to it.readText() }.toSet()) }
 
+    /** One folder of libraries can be another name of the next, in the phone as in the computer: each library comes once, and to where it really is. */
+    @Test fun linkedFolders() { val c = computer("pc"); val r = File(c, "root"); val p = phone(); for (x in listOf(r, p)) { File(x, "vendor/lib64/chipsetsdk").mkdirs(); Files.createSymbolicLink(File(x, "vendor/lib64/chipset-sdk").toPath(), File("chipsetsdk").toPath()) }
+        File(r, "vendor/etc/vulkan").renameTo(File(r, "vendor/etc/vk")); Files.createSymbolicLink(File(r, "vendor/etc/vulkan").toPath(), File("vk").toPath())
+        val g = Maleoon.graft(p, c, "v300"); assertTrue("vendor/lib64/chipsetsdk/libonlyhere.z.so" in g.files); assertTrue(g.files.none { "chipset-sdk/" in it }); assertTrue(File(r, "vendor/lib64/chipsetsdk/libonlyhere.z.so").isFile)
+        assertEquals(listOf("vulkan_driver_v300.json"), File(r, "vendor/etc/vk/icd.d").list()!!.toList()); assertTrue(Files.isSymbolicLink(File(r, "vendor/etc/vulkan").toPath())) }
+
+    @Test fun fetch() { fun asked(answer: (String) -> String): Pair<String, List<String>> { val l = ArrayList<String>(); return Maleoon.fetch { l += it; answer(it) } to l }
+        assertEquals("" to listOf("lib64", "etc"), asked { "" }); assertEquals("" to listOf("lib64", ""), asked { if (it.isEmpty()) "" else "no folder $it" }); assertEquals("etc: a damaged piece" to listOf("lib64", "etc"), asked { if (it == "etc") "a damaged piece" else "" }); assertEquals("no space" to listOf("lib64", ""), asked { if (it.isEmpty()) "no space" else "no folder $it" })
+        assertTrue("vendor/lib64/passthrough/vulkan.hvgr_v300.so" in Maleoon.seen(phone())) }
+
     /** Of a package only the vendor's part is taken, and what comes after it is never asked for. */
     @Test fun onlyTheVendor() { val x = java.util.Random(7); fun some(n: Int): ByteArray { val b = ByteArray(n); x.nextBytes(b); return b }; val files = listOf("/system" to some(300_000), "/vendor" to some(200_000), "/chip_prod" to some(20_000), "/sys_prod" to some(6_000_000))
         val head = ByteBuffer.allocate(66_000).order(ByteOrder.LITTLE_ENDIAN); head.putShort(5); head.putShort((files.size * 87).toShort()); files.forEachIndexed { i, (n, b) -> val o = 4 + i * 87; head.position(o); head.put(n.toByteArray()); head.putLong(o + 47, b.size.toLong()); head.position(o + 55); head.put(java.security.MessageDigest.getInstance("SHA-256").digest(b)) }

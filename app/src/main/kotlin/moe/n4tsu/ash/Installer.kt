@@ -179,36 +179,39 @@ object Installer {
     /** The family of this device's Maleoon GPU, if the container has no driver for it: then HarmonyOS cannot draw, and the wrong one is better not tried. Null: all is well, or it cannot be told. */
     fun misfit(c: Context, id: String): String? = Limits.maleoon?.takeIf { it !in Maleoon.of(Store.root(c, id)) }
     /** Left out of the vendor's image on the way to the driver: large, and never a part of it. */
-    private val notGpu = listOf("camera", "models", "smartisp", "audio", "firmware", "nfc", "gnss").joinToString("\n") { "/vendor/etc/$it" }
+    private val notGpu = (listOf("camera", "models", "smartisp", "audio", "firmware", "nfc", "gnss").map { "etc/$it" } + listOf("app", "bin", "lib", "firmware", "modem", "modem_fw", "anco_spec", "rfs")).joinToString("\n") { "/vendor/$it" }
     /**
      * Brings the driver for this device's Maleoon GPU into a container whose firmware was made for another one (droidmony.Maleoon). It comes out of a container that has it, or of the firmware of a machine with such a GPU:
      * that is read up to the vendor's part, as when a container is made, and nothing but the driver is kept of it.
      */
     fun driver(c: Context, d: Device, say: Say): Job {
-        val id = d.base ?: d.id; val part = File(c.filesDir, "part.$id.gpu")
+        // not named "part.", so that it outlives the app: the image has cost a long download, and a second try can go on with it
+        val id = d.base ?: d.id; val part = File(c.filesDir, "gpu.$id"); val root = File(part, "root"); val image = File(part, "vendor.image"); val whole = File(part, "whole"); val note = File(Store.folder(c, id), "driver.log")
         val j = Job(d.name, d.id, listOf(say(R.string.check_the_firmware), say(R.string.download_and_unpack), say(R.string.finish)), listOf(1f, 97f, 2f), d.kind, what = R.string.fetching_the_gpu_driver); j.again = { driver(c, d, say) }
-        return go(j, { if (part.exists()) wipe(part) }) {
-            at(0); val family = Limits.maleoon ?: throw IOException(say(R.string.the_gpu_cannot_be_told)); if (part.exists()) wipe(part)
-            fun idle() { val on = Store.running(); if (on.containsKey(id) || Fleet.users(id, Store.all(c)).any { on.containsKey(it.id) }) throw IOException(say(R.string.switch_it_off_first)) }; idle()
-            val own = Store.all(c).firstOrNull { it.id != id && it.base != id && family in Maleoon.of(Store.root(c, it.id)) }
-            val from = if (own != null) Store.root(c, own.id) else { val o = Maleoon.donor(family) ?: throw IOException(say(R.string.no_firmware_with_a_driver, family)); val root = File(part, "root"); if (!root.mkdirs()) throw IOException("$root")
-                val firm = FirmwareStore.findMatch(FirmwareStore.scan(c), o, o.url)?.toFirm() ?: Firm(o.name, url = o.url)
-                firm.source(c, { stop }) { w -> main.post { waiting = w } }.use { s -> val p = Firmware.look(s); at(1, o.name); var seen = 0L; var then = System.nanoTime(); var pace = 0.0
-                    Firmware.unpack(s, p, part, { n -> if (stop) throw Stopped(); val t = System.nanoTime(); if (t - then > 700_000_000L) { val v = (n - seen) / ((t - then) / 1e9); pace = if (pace == 0.0) v else pace * .8 + v * .2; seen = n; then = t; val v2 = pace; main.post { speed = v2.toLong() }; on(n.toFloat() / p.packed, "${Meter.size(n)} / ${Meter.size(p.packed)}") } },
-                        listOf("vendor"), { n -> val need = n + (2L shl 30); if (free(c) < need) throw IOException(say(R.string.not_enough_space_needed, Meter.size(need))) }) { _, f ->
-                        fun take(folder: String) = android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { Image.unpack(it.fd, folder, "/vendor", root.path, notGpu, object : Image.Ear { override fun at(bytes: Long, name: String): Boolean { main.post { detail = name.substringAfterLast('/') }; return !stop } }) }
-                        for (x in listOf("lib64", "etc")) { val e = take(x); if (stop) throw Stopped(); if (e.isNotEmpty()) throw IOException("vendor/$x: $e") }; if (!f.delete()) throw IOException("$f") } }
-                main.post { speed = 0; waiting = false }; root }
-            at(2); idle(); val g = Maleoon.graft(from, Store.folder(c, id), family); if (part.exists()) wipe(part)
-            android.util.Log.i("msh", "$id: GPU driver $family: ${g.files.joinToString()}; missing: ${g.missing.joinToString().ifEmpty { "nothing" }}"); File(Store.folder(c, id), "driver.log").writeText("family $family\nfrom ${own?.id ?: Maleoon.donor(family)?.id}\n" + g.files.joinToString("") { "file $it\n" } + g.missing.joinToString("") { "missing $it\n" })
-            for (x in g.missing) log("? $x")
+        return go(j, { if (root.exists()) wipe(root); if (!whole.exists() && part.exists()) wipe(part) }) {
+            at(0); val family = Limits.maleoon ?: throw IOException(say(R.string.the_gpu_cannot_be_told)); var from: File? = null; var source = ""
+            fun idle() { val on = Store.running(); if (on.containsKey(id) || Fleet.users(id, Store.all(c)).any { on.containsKey(it.id) }) throw IOException(say(R.string.switch_it_off_first)) }
+            try { idle(); if (root.exists()) wipe(root); val own = Store.all(c).firstOrNull { it.id != id && it.base != id && family in Maleoon.of(Store.root(c, it.id)) }
+                if (own != null) { from = Store.root(c, own.id); source = own.id } else { val o = Maleoon.donor(family) ?: throw IOException(say(R.string.no_firmware_with_a_driver, family)); source = o.id
+                    if (Store.read(whole) != o.id || !image.isFile) { if (part.exists()) wipe(part); if (!part.mkdirs()) throw IOException("$part")
+                        val firm = FirmwareStore.findMatch(FirmwareStore.scan(c), o, o.url)?.toFirm() ?: Firm(o.name, url = o.url)
+                        firm.source(c, { stop }) { w -> main.post { waiting = w } }.use { s -> val p = Firmware.look(s); at(1, o.name); var seen = 0L; var then = System.nanoTime(); var pace = 0.0
+                            Firmware.unpack(s, p, part, { n -> if (stop) throw Stopped(); val t = System.nanoTime(); if (t - then > 700_000_000L) { val v = (n - seen) / ((t - then) / 1e9); pace = if (pace == 0.0) v else pace * .8 + v * .2; seen = n; then = t; val now = pace.toLong(); main.post { speed = now }; on(n.toFloat() / p.packed, "${Meter.size(n)} / ${Meter.size(p.packed)}") } },
+                                listOf("vendor"), { n -> val need = n + (2L shl 30); if (free(c) < need) throw IOException(say(R.string.not_enough_space_needed, Meter.size(need))) }) { _, f -> if (f != image && !f.renameTo(image)) throw IOException("$f"); whole.writeText(o.id) } }
+                        main.post { speed = 0; waiting = false } }
+                    at(2, o.name); if (!root.mkdirs()) throw IOException("$root")
+                    val e = Maleoon.fetch { x -> android.os.ParcelFileDescriptor.open(image, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { Image.unpack(it.fd, x, "/vendor", root.path, notGpu, object : Image.Ear { override fun at(bytes: Long, name: String): Boolean { main.post { detail = name.substringAfterLast('/') }; return !stop } }) }.also { if (stop) throw Stopped() } }
+                    if (e.isNotEmpty()) throw IOException("vendor: $e"); from = root }
+                at(2); idle(); val g = Maleoon.graft(from!!, Store.folder(c, id), family)
+                note.writeText("driver $family from $source\n" + g.files.joinToString("") { "file $it\n" } + g.missing.joinToString("") { "missing $it\n" }); for (x in g.missing) log("? $x"); if (part.exists()) wipe(part)
+            } catch (e: Exception) { if (e !is Stopped) try { note.writeText("driver $family from $source: failed, $e\n${e.stackTrace.take(6).joinToString("") { "  $it\n" }}" + (from?.let { Maleoon.seen(it).joinToString("") { x -> "seen $x\n" } } ?: "image ${image.length()}, free ${free(c)}\n")) } catch (x: IOException) { android.util.Log.w("msh", "$note", x) }; throw e }
         }
     }
 
     /** Takes a device away, all of it. The page has asked before; a device others are built on, and the two old ones, stay. */
     fun remove(c: Context, d: Device, say: Say): Job { val id = d.id
         return go(Job(d.name, null, listOf(say(R.string.deleting)))) { if (Fleet.users(id, Store.all(c)).isNotEmpty()) throw IOException(say(R.string.other_containers_use_this_system)); if (Store.running().containsKey(id)) throw IOException(say(R.string.switch_it_off_first))
-            at(0, d.name); val gone = File(c.filesDir, "gone.$id." + System.currentTimeMillis()); if (!Store.folder(c, id).renameTo(gone)) throw IOException(id); Store.confFile(c, id).delete(); Store.parameters(c, id).delete(); Store.picture(c, id).delete(); Tree(c, id).forget(); Notices.forget(c, id); wipe(gone) } }
+            at(0, d.name); val gone = File(c.filesDir, "gone.$id." + System.currentTimeMillis()); if (!Store.folder(c, id).renameTo(gone)) throw IOException(id); Store.confFile(c, id).delete(); Store.parameters(c, id).delete(); Store.picture(c, id).delete(); Tree(c, id).forget(); Notices.forget(c, id); wipe(gone); File(c.filesDir, "gpu.$id").let { if (it.exists()) wipe(it) } } }
 
     // ---- apps ----
     private const val MAX_APP_ENTRIES = 200; private const val KEEP_FREE_BYTES = 512L shl 20
