@@ -36,7 +36,8 @@ extern "C" void rt_main(u64*sp){ int argc=(int)sp[0]; char**av=(char**)(sp+1); i
   char**ev=av+argc+1; int ne=0; while(ev[ne])ne++; u64*aux=(u64*)(ev+ne+1); u64 hwcap=0,hwcap2=0; int na=0; while(aux[na*2]){ if(aux[na*2]==16)hwcap=aux[na*2+1]; else if(aux[na*2]==26)hwcap2=aux[na*2+1]; na++; } na++;
   // Huawei's Android 12 / HarmonyOS 4.x 5.10 kernels do not preserve the B-key (APIBKey) across fork(); HarmonyOS binaries use -mbranch-protection=pac-ret+b-key and trap on autibsp (FEAT_FPAC).
   // Disable user PAC keys via PR_PAC_SET_ENABLED_KEYS when PACA is advertised; only fall back to SIGILL recovery if the kernel rejects the prctl.
-  rs_crash=eq(prog,"/system/bin/render_service")&&!sc(N_faccessat,-100,(u64)"/dev/hvgr0",0);
+  // On HUAWEI's GPUs: where the programs a start depends on crash. init's own handler only says that it has, and HarmonyOS' collector of crashes does not run yet
+  rs_crash=(first||eq(prog,"/system/bin/render_service")||eq(prog,"/vendor/bin/hdf_devhost"))&&!sc(N_faccessat,-100,(u64)"/dev/hvgr0",0);
   install_sigsys();
   if(rs_crash)install_crash();
   if(hwcap&(1ul<<30)){ i64 pac_ctl=sc(N_prctl,60,0xf,0,0); if(pac_ctl<0)pac_ctl=sc(N_prctl,60,2,0,0); if(pac_ctl<0){ pac_trap=true; install_sigill(); } if(first)say("msh: pac hwcap=%x hwcap2=%x ctl=%d\n",hwcap,hwcap2,pac_ctl); }

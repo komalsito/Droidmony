@@ -11,6 +11,8 @@ class Fault(val kind: Kind, val program: String, val how: String, val lines: Lis
         /** The same, but ended from outside: Android does that to apps with many processes. */ KILLED,
         /** HarmonyOS' first program did not get going. */ RUNTIME,
     }
+    /** The first program has crashed before it had started more than a few others: nothing was done yet that cannot be done again, and it does not happen at every start (a MatePad Pro's Android 12 did it at one of four). Worth another try. */
+    val again get() = kind == Kind.RUNTIME && how.startsWith("signal")
 }
 
 /**
