@@ -150,7 +150,7 @@ static bool shares_data(const char*dir){
   Path data; u64 a[16],b[16]; // arm64 struct stat starts with st_dev
   return !tr("/data",data)&&!sc(79,-100,(u64)dir,(u64)a,0)&&!sc(79,-100,(u64)data.p,(u64)b,0)&&a[0]==b[0];
 }
-static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
+static i64 go(u64*x){ long nr=x[8]; if(__builtin_expect(gpu_watched!=0,0))gpu_look(nr,x[0],x[1]); if(i64 r;from_cwd(x,r))return r; switch(nr){
   case 5: case 6: case 8: case 9: case 11: case 12: case 14: case 15:{ P(0); if(pre((const char*)x[1],"security."))return label(nr,(u64)p0.p,x);  return sc(nr,(u64)p0.p,x[1],x[2],x[3],x[4]); }
   case 7: case 10: return x[1]&&pre((const char*)x[1],"security.")?label(nr,x[0],x):sc(nr,x[0],x[1],x[2],x[3],x[4]);
   case 17:{ i64 r=sc(17,x[0],x[1]); if(r<=0)return r; r=back((char*)x[0],r-1); ((char*)x[0])[r]=0; return r+1; }
@@ -181,15 +181,20 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
     }
     if(cmd==HVGR_IMPORT&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ static u32 one,known,n,ne; u64 in[3]; memcpy(in,(const void*)x[2],24);
       r=__atomic_load_n(&one,__ATOMIC_ACQUIRE)?-EINVAL:sc(29,x[0],x[1],x[2]); if(r!=-EINVAL)return r;
-      HvgrImport m; memcpy(&m,(const void*)x[2],88); u32 k=__atomic_load_n(&known,__ATOMIC_RELAXED); r=hvgr_import(m,k,[&](u32 c,void*a){ return sc(29,x[0],c,(u64)a); });
+      HvgrImport m; memcpy(&m,(const void*)x[2],88); u64 real=0; for(u32 i=0;i<m.count&&i<16;i++){ const i64 z=sc(N_lseek,(u64)m.fd[i],0,2); if(z<=0){ real=0; break; } real+=((u64)z+4095)>>12; }
+      u32 k=__atomic_load_n(&known,__ATOMIC_RELAXED); r=hvgr_import(m,k,real,[&](u32 c,void*a){ return sc(29,x[0],c,(u64)a); });
+      if(real&&real!=in[1]){ static u32 nr; if(__atomic_fetch_add(&nr,1,__ATOMIC_RELAXED)<6)say("msh: hvgr import: %x pages asked for, the buffer has %x\n",in[1],real); }
       if(!r){ __atomic_store_n(&known,k,__ATOMIC_RELAXED); __atomic_store_n(&one,1,__ATOMIC_RELEASE); memcpy((void*)x[2],&m,88); gpu_got(9,in[0],m.attribute,in[1]); }
       const u32 c=__atomic_add_fetch(&n,1,__ATOMIC_RELAXED); if(c<=12||!(c&(c-1))||(r&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<12))say("msh: hvgr import88->32 prog=%s pid=%d dev=%d in=%x,%x,%x = %d (%d) gva=%x: %d so far\n",prog?prog:"?",(u64)sc(N_getpid),x[0],in[0],in[1],in[2],r,(u64)k,r?0ul:m.attribute,(u64)c);
       return r; }
     if(hvgr_on&&(cmd==0xc080510au||cmd==0x4080510cu||cmd==0xc0405300u)&&x[2]>=4096&&eq(prog?prog:"","/system/bin/render_service")){ static u32 looked; const u32 bit=cmd==0xc080510au?1:cmd==0x4080510cu?2:4; if(!(__atomic_fetch_or(&looked,bit,__ATOMIC_RELAXED)&bit)){ say("msh: back from %x\n",(u64)cmd); look_back(x[2],(u64)x); } } // how the driver reads what is made up for it below
+    // fences of an older kernel (hvgr.h)
+    if((cmd==HVGR_WAIT||cmd==HVGR_FENCE)&&x[2]>=4096&&hvgr_on&&__atomic_load_n(&hvgr_alloc48,__ATOMIC_ACQUIRE)&&dev_hvgr(x[0])){ HvgrFence f; memcpy(&f,(const void*)x[2],32); HvgrFence1 g=hvgr_fence(f); r=sc(29,x[0],cmd==HVGR_WAIT?HVGR_WAIT1:cmd,(u64)&g); if(cmd==HVGR_FENCE&&!r)memcpy((void*)x[2],&g,4);
+      static u32 n[2],ne; if(__atomic_fetch_add(&n[cmd==HVGR_WAIT],1,__ATOMIC_RELAXED)<3||(r&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<12))say("msh: hvgr %s prog=%s pid=%d dev=%d token=%x file=%d = %d (%d)\n",cmd==HVGR_WAIT?"waits for a fence":"makes a fence",prog?prog:"?",(u64)sc(N_getpid),x[0],(u64)f.token,(i64)f.fd,r,cmd==HVGR_FENCE&&!r?(i64)*(const int*)&g:0l); return r; }
     if(cmd==0x40045402u&&hvgr_on){ static u32 n; const u32 c=__atomic_add_fetch(&n,1,__ATOMIC_RELAXED); if(!(c&(c-1))&&dev_hvgr(x[0]))say("msh: hvgr submit prog=%s pid=%d dev=%d queue=%d: %d so far\n",prog?prog:"?",(u64)sc(N_getpid),x[0],(u64)(x[2]>=4096?*(const u32*)x[2]:0),(u64)c); }
     if(cmd==0x40045405u&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0]))gpu_fault(*(const u32*)x[2]);
     if(cmd==HVGR_CONFIGURE&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ u32 c[12]; memcpy(c,(const void*)x[2],48); hvgr_configure(c); r=sc(29,x[0],x[1],(u64)c); }
-    else if(cmd==0x40045402u&&x[2]>=4096&&hvgr_on&&gpu_rs()&&dev_hvgr(x[0])){ const u32 q=*(const u32*)x[2]; gpu_before(x[0],q); r=sc(29,x[0],x[1],x[2]); gpu_after(q); }
+    else if(cmd==0x40045402u&&x[2]>=4096&&hvgr_on&&gpu_rs()&&dev_hvgr(x[0])){ const u32 q=*(const u32*)x[2]; gpu_before(q); r=sc(29,x[0],x[1],x[2]); gpu_after(q); }
     else r=sc(29,x[0],x[1],x[2]);
     if(cmd==0x40085301u&&!r&&x[2]>=4096&&hvgr_on&&gpu_rs()&&dev_hvgr(x[0]))gpu_gone(*(const u64*)x[2]);
     if(cmd==0xc0285100u&&!r&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ u32 v[10]; memcpy(v,(const void*)x[2],40); const u32 f=hvgr_family(v[0]); __atomic_store_n(&hvgr_gpu,f,__ATOMIC_RELEASE); static u32 told;

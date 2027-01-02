@@ -36,7 +36,7 @@ object Journal {
     /** Notes once per process when the app is running under another application ID. */
     @JvmStatic fun notePackage(c: Context) { if (noted) return; noted = true; if (!Release.official(c.packageName)) android.util.Log.w("msh", "unofficial package: ${c.packageName} (official: ${Release.PACKAGE}, ${Release.SOURCE})") }
 
-    /** Everything in one zip, for looking for a fault: all logs of this start and those before, crash reports, what the container is made of; with a HUAWEI GPU also Android's driver for it. Neither its settings nor its data. */
+    /** Everything in one zip, for looking for a fault: all logs of this start and those before, crash reports, what the container is made of. Neither its settings nor its data. */
     fun pack(c: Context, d: Device, up: Boolean, out: OutputStream) { val base = Store.folder(c, d.id); ZipOutputStream(out.buffered()).use { z ->
         fun put(n: String, from: () -> InputStream) { try { from().use { i -> z.putNextEntry(ZipEntry(n)); i.copyTo(z); z.closeEntry() } } catch (e: IOException) { android.util.Log.w("msh", "logs: $n", e) } }
         val pkg = c.packageName + if (Release.official(c.packageName)) "" else ", unofficial"
@@ -45,7 +45,5 @@ object Journal {
             if (up) { Store.process(c, d.id, "hilog -x").let { p -> t.outputStream().use { o -> val w = Thread { try { p.inputStream.copyTo(o) } catch (e: IOException) { } }; w.start(); if (!p.waitFor(20, TimeUnit.SECONDS)) p.destroyForcibly(); w.join(1000) } }; put("now/hilog.txt") { t.inputStream() } } } finally { t.delete() }
         for (i in 0..KEEP) for (n in files) File(folder(base, i), n).let { if (it.length() > 0 && !(i == 0 && n == "app.log")) put((if (i == 0) "now" else "before.$i") + "/$n") { it.inputStream() } }
         for (i in 0..1) for (n in gpu) File(folder(base, i), n).let { if (it.length() > 0) put((if (i == 0) "now" else "before.$i") + "/$n") { it.inputStream() } }
-        // Only with a HUAWEI GPU: Android's own driver, for comparison
-        if (Limits.maleoon != null) { val (own, not) = try { droidmony.Maleoon.own() } catch (e: Exception) { emptyList<File>() to listOf("$e") }; put("gpu/list.txt") { (own.map { "$it ${it.length()}" } + not).joinToString("\n", postfix = "\n").byteInputStream() }; for (f in own) put("gpu/${f.name}") { f.inputStream() } }
         for (f in crashes(base).take(100)) put("crashes/${f.name}") { f.inputStream() } } }
 }
