@@ -94,7 +94,6 @@ static void hvgr_driver(const char*g){ static const char k[]="/vulkan.hvgr_v"; f
 // The app says in /vendor/etc/msh_gpu for which GPU the driver is right, where its name does not (Maleoon.kt). An app of HarmonyOS does not see that folder, so it is looked at from outside first
 static u32 hvgr_mark(){ static u32 m=~0u; u32 v=__atomic_load_n(&m,__ATOMIC_ACQUIRE); if(v!=~0u)return v; v=0; char b[8]; i64 f; { static const char at[]="/vendor/etc/msh_gpu"; char h[300]; memcpy(h,root,rootlen); memcpy(h+rootlen,at,sizeof at); f=sc(N_openat,-100,(u64)h,0x80000,0); if(f<0){ Path a; if(!tr(at,a))f=sc(N_openat,-100,(u64)a.p,0x80000,0); } } { if(f>=0){ const i64 n=sc(N_read,f,(u64)b,sizeof b); sc(N_close,f); for(i64 k=0;k<n&&b[k]>='0'&&b[k]<='9';k++)v=v*10+(u32)(b[k]-'0'); } } __atomic_store_n(&m,v,__ATOMIC_RELEASE); return v; }
 static bool hvgr_fits(){ const u32 g=__atomic_load_n(&hvgr_gpu,__ATOMIC_ACQUIRE),d=__atomic_load_n(&hvgr_umd,__ATOMIC_ACQUIRE); return g&&(hvgr_mark()==g||(d&&(d==g||(d==210&&g==211)))); }
-static u64 hvgr_without(){ if(!gpu_rs())return 0; const u32 t=gpu_try(); const u64 v=hvgr_less(t); static u32 told; if(!__atomic_exchange_n(&told,1,__ATOMIC_RELAXED))say("msh: hvgr try %d: memory without %x\n",(u64)t,v); return v; }
 static bool hvgr_kind(u64 kind,u64 attribute){ static u64 seen[32]; const u64 k=kind<<56|attribute|1ul<<63; for(u64&s:seen){ u64 v=__atomic_load_n(&s,__ATOMIC_RELAXED); if(v==k)return false; if(!v){ if(__atomic_compare_exchange_n(&s,&v,k,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED))return true; if(v==k)return false; } } return false; } // the first of its kind
 static bool has(const char*s,const char*k){ for(;*s;s++){ const char*a=s,*b=k; while(*b&&*a==*b)a++,b++; if(!*b)return true; } return false; }
 static bool rs_trace(const char*g){ static int is_rs; if(!is_rs)is_rs=(prog&&eq(prog,"/system/bin/render_service"))?1:-1; if(is_rs<0||!g)return false;
@@ -166,7 +165,7 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
       u64 in[8]; memcpy(in,(const void*)x[2],64);
       r=__atomic_load_n(&hvgr_alloc48,__ATOMIC_ACQUIRE)?-EINVAL:sc(29,x[0],x[1],x[2]);
       if(r==-EINVAL){
-        u64 a48[6]; memcpy(a48,in,48); a48[1]&=~hvgr_without();
+        u64 a48[6]; memcpy(a48,in,48);
         i64 r2=sc(29,x[0],0xc0305300u,(u64)a48);
         if(!r2){
           __atomic_store_n(&hvgr_alloc48,1,__ATOMIC_RELEASE);
@@ -182,7 +181,7 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
     }
     if(cmd==HVGR_IMPORT&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ static u32 one,known,n,ne; u64 in[3]; memcpy(in,(const void*)x[2],24);
       r=__atomic_load_n(&one,__ATOMIC_ACQUIRE)?-EINVAL:sc(29,x[0],x[1],x[2]); if(r!=-EINVAL)return r;
-      HvgrImport m; memcpy(&m,(const void*)x[2],88); u32 k=__atomic_load_n(&known,__ATOMIC_RELAXED); if(!k&&hvgr_without())k=1; r=hvgr_import(m,k,[&](u32 c,void*a){ return sc(29,x[0],c,(u64)a); });
+      HvgrImport m; memcpy(&m,(const void*)x[2],88); u32 k=__atomic_load_n(&known,__ATOMIC_RELAXED); r=hvgr_import(m,k,[&](u32 c,void*a){ return sc(29,x[0],c,(u64)a); });
       if(!r){ __atomic_store_n(&known,k,__ATOMIC_RELAXED); __atomic_store_n(&one,1,__ATOMIC_RELEASE); memcpy((void*)x[2],&m,88); gpu_got(9,in[0],m.attribute,in[1]); }
       const u32 c=__atomic_add_fetch(&n,1,__ATOMIC_RELAXED); if(c<=12||!(c&(c-1))||(r&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<12))say("msh: hvgr import88->32 prog=%s pid=%d dev=%d in=%x,%x,%x = %d (%d) gva=%x: %d so far\n",prog?prog:"?",(u64)sc(N_getpid),x[0],in[0],in[1],in[2],r,(u64)k,r?0ul:m.attribute,(u64)c);
       return r; }
@@ -190,6 +189,7 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r; switch(nr){
     if(cmd==0x40045402u&&hvgr_on){ static u32 n; const u32 c=__atomic_add_fetch(&n,1,__ATOMIC_RELAXED); if(!(c&(c-1))&&dev_hvgr(x[0]))say("msh: hvgr submit prog=%s pid=%d dev=%d queue=%d: %d so far\n",prog?prog:"?",(u64)sc(N_getpid),x[0],(u64)(x[2]>=4096?*(const u32*)x[2]:0),(u64)c); }
     if(cmd==0x40045405u&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0]))gpu_fault(*(const u32*)x[2]);
     if(cmd==HVGR_CONFIGURE&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ u32 c[12]; memcpy(c,(const void*)x[2],48); hvgr_configure(c); r=sc(29,x[0],x[1],(u64)c); }
+    else if(cmd==0x40045402u&&x[2]>=4096&&hvgr_on&&gpu_rs()&&dev_hvgr(x[0])){ const u32 q=*(const u32*)x[2]; gpu_before(x[0],q); r=sc(29,x[0],x[1],x[2]); gpu_after(q); }
     else r=sc(29,x[0],x[1],x[2]);
     if(cmd==0x40085301u&&!r&&x[2]>=4096&&hvgr_on&&gpu_rs()&&dev_hvgr(x[0]))gpu_gone(*(const u64*)x[2]);
     if(cmd==0xc0285100u&&!r&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ u32 v[10]; memcpy(v,(const void*)x[2],40); const u32 f=hvgr_family(v[0]); __atomic_store_n(&hvgr_gpu,f,__ATOMIC_RELEASE); static u32 told;

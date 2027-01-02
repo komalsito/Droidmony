@@ -18,6 +18,9 @@ int main(){
   refused=~0ul; known=0; memcpy(&m,w,88); assert(hvgr_import(m,known,kernel)==-12&&!memcmp(&m,w,88)&&known==0); refused=0; m.fd[0]=-1; calls=0; assert(hvgr_import(m,known,kernel)==-9&&calls==1); m.count=2; calls=0; assert(hvgr_import(m,known,kernel)==-22&&!calls); m.count=0; assert(hvgr_import(m,known,kernel)==-22);
   // setting up: only what was left on the stack goes; an older driver's 1 GB stays
   unsigned c[12]={ 0,0,0x8000000,0x3c,0x2000000,0,0x80000,0x80,0xa5a5a5a5,0x10,0x310509,7 },was[12]; memcpy(was,c,48); hvgr_configure(c); assert(c[8]==0); c[8]=was[8]; assert(!memcmp(c,was,48)); c[8]=1u<<30; hvgr_configure(c); assert(c[8]==1u<<30);
-  // what may be tried never takes a right to read, write or run away, and never touches how the processor caches (bits 0 to 6, 8, 10 to 12)
-  for(unsigned t=0;t<12;t++)assert(!(hvgr_less(t)&0x1d7ful)); assert(!hvgr_less(0)&&!hvgr_less(3)&&(0x30437&~hvgr_less(1))==0x437&&(0x800033&~hvgr_less(1))==0x33&&(0x4b7&~hvgr_less(2))==0x437);
+  // a queue's page as the driver of a Pura 80 Ultra fills it
+  HvgrQueue q={}; q.number=4096; q.put=12; q.more[1]=1; assert((char*)&q.put-(char*)&q==0x14&&(char*)&q.priority-(char*)&q==0x1c&&(char*)&q.more[1]-(char*)&q==0x24);
+  assert(hvgr_work(0x50010)&&hvgr_work(0x10400)&&hvgr_token(0x20070100)==7&&!hvgr_work(0x78072)&&!hvgr_work(0x84056)&&!hvgr_work(0x69056)&&!hvgr_work(0));
+  assert(hvgr_ring_bytes(2)==0x180&&hvgr_ring_bytes(32)==0x540); hvgr_rings_set(q,0x70dff00000); assert(q.ring[0].at==0x70dff00000&&q.ring[0].words==(320+32*16384)/4&&q.ring[1].at==q.ring[0].at+4ul*q.ring[0].words&&q.ring[4].at+4ul*q.ring[4].words==0x70dff00000+hvgr_rings_bytes()&&!q.ring[5].at);
+  for(auto&r:q.ring)assert(!(r.at&63)); assert(!hvgr_trial(0)&&hvgr_trial(1)==HVGR_OWN&&hvgr_trial(2)==HVGR_RINGS&&hvgr_trial(3)==7&&!hvgr_trial(4));
   puts("hvgr: ok"); }

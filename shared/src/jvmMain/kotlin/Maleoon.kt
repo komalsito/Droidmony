@@ -30,6 +30,18 @@ object Maleoon {
     /** The names of Android's own drivers. Its folder may not be listed, but a file there can be asked for. */
     fun drivers(hw: File = File("/vendor/lib64/hw")): List<String> = (200..450).map { "v$it" }.filter { File(hw, "vulkan.hvgr_$it.so").exists() }
 
+    /**
+     * Android's own driver on this device, and what it needs from beside it: for comparing what it asks of the kernel with what HarmonyOS' does, when that one cannot draw (Journal.pack). To be looked at only, and by whoever gets the logs.
+     * The compiler for shaders is left out, it is large and says nothing about that. Also what was left out, or could not be read, and why.
+     */
+    fun own(vendor: File = File("/vendor/lib64"), most: Long = 64L shl 20): Pair<List<File>, List<String>> {
+        val take = LinkedHashMap<String, File>(); val not = ArrayList<String>(); val seen = HashSet<String>(); var sum = 0L; val todo = ArrayDeque(drivers(File(vendor, "hw")).map { "vulkan.hvgr_$it.so" })
+        while (todo.isNotEmpty()) { val n = todo.removeFirst(); if (!seen.add(n)) continue; val f = listOf("hw", "egl", "").map { File(vendor, it).resolve(n) }.firstOrNull { it.exists() } ?: continue // Android's, not the vendor's
+            val size = f.length(); if ("bisheng" in n.lowercase() || sum + size > most) { not += "$f: left out, $size bytes"; continue }
+            try { todo += needed(f); take[n] = f; sum += size } catch (e: IOException) { not += "$f: ${e.message}" } }
+        return take.values.toList() to not
+    }
+
     /** The families a system has a driver for. */
     fun of(root: File): Set<String> = vendor.flatMap { File(root, it).list()?.toList() ?: emptyList() }.mapNotNull { driver.matchEntire(it)?.groupValues?.get(1) }.toSet()
 

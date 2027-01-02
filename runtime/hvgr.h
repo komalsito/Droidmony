@@ -20,6 +20,17 @@ template<class F> long hvgr_import(HvgrImport&m,unsigned&known,F call){
 // hands over what lay on its stack (seen by running libmaleoon_v200.so with the stack filled before). Nothing else there is left open
 enum:unsigned{ HVGR_CONFIGURE=0x40305101u };
 static inline void hvgr_configure(unsigned*c){ if(c[8]!=1u<<30)c[8]=0; }
-// What each render_service of one start goes without, by gpu_try(): hints of the newer driver that an older kernel may read as something else (16 to 19 and 23: the cache beside the memory; 24 and 25, see above), and then the GPU's own cache (7).
-// Only what the GPU does is touched: memory is never made uncached for the processor, which can bring a device down (drivers/display/gralloc.cc)
-static inline unsigned long hvgr_less(unsigned t){ return t==1?0x38f0000ul:t==2?0x38f0080ul:0; }
+// What a queue's page says (the software's side, 4096 bytes): the driver writes all of it, the GPU and its own small program read it. Learned from the driver and from a public source of the kernel's part (cq_sw_writeable_context)
+struct HvgrQueue { unsigned long hardware,entries; unsigned number,put,get,priority,more[8]; struct{ unsigned long at; unsigned words,rest; } ring[8]; }; static_assert(__builtin_offsetof(HvgrQueue,ring)==0x40&&sizeof(HvgrQueue)==0xc0);
+enum:unsigned{ HVGR_DONE=0x480,HVGR_TOKENS=4096 }; // at 0x480: a bit for every token, turned over when what it stands for is finished
+// One entry of a queue, 32 bytes: word 0 the token (bits 16 to 27) and what it is. Without the highest four bits it is work for the GPU; with them it waits for something or says that something is done
+static inline bool hvgr_work(unsigned w){ return (w&0xffff)&&!(w&0xf000); }
+static inline unsigned hvgr_token(unsigned w){ return w>>16&0xfff; }
+// The rings in which the GPU's own program keeps work it has taken: drawing, sorting, computing, two for tracing rays. A head of 320 bytes, then 32 for each. The newer driver makes room for 2, 32, 2, 2 and 2; drivers of this kernel's time for these
+static const unsigned hvgr_rings[5]={ 16384,1024,128,128,8192 };
+static inline unsigned long hvgr_ring_bytes(unsigned entries){ return (320+32ul*entries+63)&~63ul; }
+static inline unsigned long hvgr_rings_bytes(){ unsigned long n=0; for(unsigned e:hvgr_rings)n+=hvgr_ring_bytes(e); return n; }
+static inline void hvgr_rings_set(HvgrQueue&q,unsigned long at){ for(int i=0;i<5;i++){ const unsigned long n=hvgr_ring_bytes(hvgr_rings[i]); q.ring[i].at=at; q.ring[i].words=(unsigned)(n/4); at+=n; } }
+// To find out what a tablet's first picture fails on, each render_service of one start (gpu_try()) gets something else: nothing, a picture of its own instead of the screen's, larger rings, or both and word 9 of the queue's page as it was before there was one
+enum:unsigned{ HVGR_OWN=1,HVGR_RINGS=2,HVGR_WORD9=4 };
+static inline unsigned hvgr_trial(unsigned t){ return t==1?HVGR_OWN:t==2?HVGR_RINGS:t==3?HVGR_OWN|HVGR_RINGS|HVGR_WORD9:0; }
