@@ -25,7 +25,7 @@ template<class F> long hvgr_import(HvgrImport&m,unsigned&known,unsigned long rea
 // the second kept its size and so its number, and an older kernel takes the gap for the file
 struct HvgrFence { unsigned long at,value; unsigned token,gap; int fd; unsigned flag; }; static_assert(sizeof(HvgrFence)==32);
 struct HvgrFence1 { unsigned long at,value; unsigned token; int fd; unsigned flag,rest; }; static_assert(sizeof(HvgrFence1)==32);
-enum:unsigned{ HVGR_WAIT=0x40205483u,HVGR_WAIT1=0x40185483u,HVGR_FENCE=0xc0205488u };
+enum:unsigned{ HVGR_WAIT=0x40205483u,HVGR_WAIT1=0x40185483u,HVGR_FENCE=0xc0205488u,HVGR_TRIGGER=0x40205484u };
 static inline HvgrFence1 hvgr_fence(const HvgrFence&f){ return { f.at,f.value,f.token,f.fd,f.flag,0 }; }
 // Setting up (0x40305101, hvgr_ioctl_para_drv_cfg, 12 words). Word 8 is the size of one common area for memory the GPU asks for while it draws. Older kernels make that area if it says 1 GB; the newer driver does not use the word any more and
 // hands over what lay on its stack (seen by running libmaleoon_v200.so with the stack filled before). Nothing else there is left open

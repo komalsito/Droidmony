@@ -54,6 +54,34 @@ class Tests {
         assertEquals(0, Mouse.step(0, 0, 1919)); assertEquals(0, Mouse.step(1919, 1919, 1919)); assertEquals(-5, Mouse.step(10, 5, 1919))
     }
 
+    /** What a kernel would know after these events: each slot's number and place, and the buttons. */
+    private class Pad { var slot = 0; val number = IntArray(5) { -1 }; val x = IntArray(5); val y = IntArray(5); val keys = HashSet<Int>(); var told = 0
+        fun take(e: IntArray) { told = e.size / 3; for (i in e.indices step 3) { val v = e[i + 2]; when (e[i] to e[i + 1]) { 3 to 0x2f -> slot = v; 3 to 0x39 -> { assertTrue((number[slot] < 0) == (v >= 0), "a slot is taken or given back once"); number[slot] = v }; 3 to 0x35 -> x[slot] = v; 3 to 0x36 -> y[slot] = v; 3 to 0 -> {}; 3 to 1 -> {}
+            else -> { assertEquals(1, e[i]); if (v == 1) assertTrue(keys.add(e[i + 1])) else assertTrue(keys.remove(e[i + 1])) } } } }
+        fun fingers() = number.indices.filter { number[it] >= 0 }.map { x[it] to y[it] } }
+
+    @Test fun trackpad() {
+        val t = Trackpad(); val p = Pad(); fun at(id: Int, x: Int, y: Int) = Triple(id, x, y)
+        fun see(vararg f: Triple<Int, Int, Int>, press: Boolean = false) = p.take(t.see(IntArray(f.size) { f[it].first }, IntArray(f.size) { f[it].second }, IntArray(f.size) { f[it].third }, f.size, press))
+        see(at(0, 100, 200)); assertEquals(listOf(100 to 200), p.fingers()); assertEquals(setOf(0x14a, 0x145), p.keys.toSet())
+        see(at(0, 100, 200)); assertEquals(0, p.told); see(at(0, 110, 200)); assertEquals(listOf(110 to 200), p.fingers())
+        see(at(0, 110, 200), at(1, 500, 210)); assertEquals(setOf(0x14a, 0x14d), p.keys.toSet()); see(at(0, 110, 250), at(1, 500, 260)); assertEquals(listOf(110 to 250, 500 to 260), p.fingers())
+        // the first finger leaves and comes back with the same number: a new touch for the kernel
+        val before = p.number[0]; see(at(1, 500, 260)); assertEquals(listOf(500 to 260), p.fingers()); see(at(1, 500, 260), at(0, 90, 90)); assertTrue(p.number[0] != before && p.number[0] >= 0)
+        see(at(1, 500, 260), at(0, 90, 90), at(2, 7, 7)); assertTrue(0x14e in p.keys); see(at(1, 500, 260), at(0, 90, 90), at(2, 7, 7), at(3, 8, 8)); assertTrue(0x14f in p.keys)
+        see(at(1, 1, 1), at(0, 90, 90), at(2, 7, 7), at(3, 8, 8), at(4, 9, 9), at(5, 10, 10)); assertEquals(5, p.fingers().size); assertEquals(setOf(0x14a, 0x148), p.keys.toSet())
+        // pressed down and let go while fingers lie there; then nobody
+        see(at(1, 1, 1), press = true); assertEquals(setOf(0x14a, 0x145, 0x110), p.keys.toSet()); p.take(t.gone()); assertTrue(p.keys.isEmpty() && p.fingers().isEmpty()); p.take(t.gone()); assertEquals(0, p.told)
+        assertEquals("1700 1100 15 15", Trackpad.size(1700f, 1100f, 0f, 0f)); assertEquals("3199 1999 31 30", Trackpad.size(3199f, 1999f, 31f, 30f)); assertEquals("1 1 1 1", Trackpad.size(0f, 0f, 0f, 0f))
+    }
+
+    @Test fun strokes() {
+        val s = Strokes(2f); s.down(100f, 100f); assertFalse(s.move(103f, 104f)); assertTrue(s.up()); assertFalse(s.on) // a tap
+        // pulled down by 400 dots, 200 of them make five notches: what is on the screen goes down with the fingers
+        s.down(100f, 100f); var v = 0; var w = 0; for (i in 1..100) if (s.move(100f, 100f + 4 * i)) { v += s.wheel; w += s.wide }; assertEquals(600, v, "wheel"); assertEquals(0, w); assertFalse(s.up())
+        s.down(0f, 0f); v = 0; w = 0; for (i in 1..40) if (s.move(-4f * i, 0f)) { v += s.wheel; w += s.wide }; assertTrue(w > 220 && v == 0, "to the left: $w"); assertFalse(s.up()); assertFalse(s.move(5f, 5f)); assertFalse(s.up())
+    }
+
     @Test fun panel() {
         val corners = listOf(0 to 0, 1199 to 0, 1199 to 2669, 0 to 2669)
         for (r in 0..3) {

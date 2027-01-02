@@ -600,6 +600,13 @@
     <string name="microphone">Microphone</string>
     <string name="volume_keys_for_harmonyos">Volume keys for HarmonyOS</string>
     <string name="its_volume_is_its_own">Its volume is its own, within Android\'s</string>
+    <string name="trackpad_with_gestures">Trackpad gestures</string>
+    <string name="trackpad_with_gestures_note">HarmonyOS gets the fingers on a keyboard\'s trackpad: scrolling with two, its gestures with three and four. Off: as a mouse</string>
+    <string name="harmonyos_key">HarmonyOS key and shortcuts</string>
+    <string name="harmonyos_key_on">On: a real keyboard\'s keys go to HarmonyOS first</string>
+    <string name="harmonyos_key_off">Off: Android keeps this key. To change that, turn on “Droidmony keyboard” in its accessibility settings</string>
+    <string name="droidmony_keyboard">Droidmony keyboard</string>
+    <string name="droidmony_keyboard_note">Gives HarmonyOS the keys that Android keeps for itself, like the one with HarmonyOS\' or Windows\' sign, Alt+Tab and Print. Only keys of a real keyboard, and only while HarmonyOS is in front. Nothing is stored or sent, and the contents of the screen are not read.</string>
     <string name="notifications_on_android">Notifications on Android</string>
     <string name="notifications_on_android_note">HarmonyOS\' notifications appear among Android\'s</string>
     <string name="silent_notifications">%1$s, silent</string>

@@ -1,6 +1,7 @@
 // The system calls that must not reach Android's kernel as they are: paths, identity, mounts, programs, signals.
 #include "arena.h"
 #include "hvgr.h"
+#include "fence.h"
 // ---- paths ---- HarmonyOS' "/" is the folder ROOT. Its own absolute links were made relative when it was unpacked, so the kernel follows them.
 static const char*const realdev[]={"null","zero","full","random","urandom","tty","ptmx","fd","stdin","stdout","stderr","kgsl-3d0","hvgr0","ion","mali0","dma_heap","dma_heap/system","dma_heap/system-uncached",0};
 // the kernel may know ROOT by another name (an app's /data/user/0/X is /data/data/X): its answers have that one
@@ -85,8 +86,9 @@ static i64 sun(u64 ad,u64&len,Sun&o,char*path){ path[0]=0; const Sun*s=(const Su
 static i64 with_sun(long nr,u64*x,int ai,int li){ Sun o; char g[110]; u64 len=x[li]; i64 a=sun(x[ai],len,o,g); u64 y[6]; for(int i=0;i<6;i++)y[i]=x[i]; y[ai]=a; y[li]=len; if(nr==200&&g[0]){ Path p; if(int e=tr(g,p))return e; i64 f=sc(N_openat,-100,(u64)p.p,0101|0200|02000000,0666); if(f==-EEXIST)return -98; if(f<0)return f; sc(N_close,f); } i64 r=sc(nr,y[0],y[1],y[2],y[3],y[4],y[5]); return r; }
 static void unsun(u64 ad,u32*l){ Sun*s=(Sun*)ad; if(!ad||*l<11||s->fam!=1||s->p[0]||s->p[1]!='m'||s->p[10]!='/')return; int n=(int)*l-12; for(int i=0;i<n;i++){ s->p[i]=s->p[i+10]; asm volatile(""); } s->p[n]=0; *l=n+3; }
 bool net_socket(u64*x,i64&r),net_send(u64*x,i64&r),net_sendmsg(u64*x,i64&r),net_bind(u64*x,bool conn,i64&r),net_opt(u64*x,i64&r),net_ioctl(u32 cmd,u64 arg,i64&r); i64 net_bpf(int cmd,u32*a,u64 size); void net_name(u64 a,u32*l,bool self);
-void arena_exec(); i64 dev_open(const char*g,int flags); bool dev_ioctl(u64 fd,u32 cmd,u64 arg,i64&r); bool dev_yes(u64 fd); bool dev_hvgr(u64 fd); void dev_ion_mark(u64 fd,bool uncached);
+void arena_exec(); i64 dev_open(const char*g,int flags); bool dev_ioctl(u64 fd,u32 cmd,u64 arg,i64&r); bool dev_yes(u64 fd); bool dev_hvgr(u64 fd); bool dev_fence(u64 fd,u64*when=nullptr); u64 dev_fence_wait(u64 fd,u64 ms); bool dev_fence_ioctl(u64 fd,u32 cmd,u64 arg,i64&r); void dev_ion_mark(u64 fd,bool uncached);
 static bool hvgr_seen;
+static int old_fence=-1; static void keep_fence(int fd){ if(fd<0||__atomic_load_n(&old_fence,__ATOMIC_RELAXED)>=0)return; const i64 d=sc(N_fcntl,(u32)fd,1030,64); int no=-1; if(d>=0&&!__atomic_compare_exchange_n(&old_fence,&no,(int)d,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))sc(N_close,d); } // the first fence of the GPU's in this program
 // HUAWEI's GPUs come in families that do not run each other's programs: 200 is the Maleoon 910, 210 the MateBook Pro's, 300 the Maleoon 920. A firmware has the driver for its own machine's family only. 0: not known yet
 static u32 hvgr_gpu,hvgr_umd;
 static u32 hvgr_family(u32 id){ const u32 arch=id>>28,model=id>>16&15; return arch==1?(model<2?200+10*model:model==2?211:0):arch==2?(model<2?300+10*model:model==2?350:0):0; }
@@ -189,13 +191,19 @@ static i64 go(u64*x){ long nr=x[8]; if(__builtin_expect(gpu_watched!=0,0))gpu_lo
       return r; }
     if(hvgr_on&&(cmd==0xc080510au||cmd==0x4080510cu||cmd==0xc0405300u)&&x[2]>=4096&&eq(prog?prog:"","/system/bin/render_service")){ static u32 looked; const u32 bit=cmd==0xc080510au?1:cmd==0x4080510cu?2:4; if(!(__atomic_fetch_or(&looked,bit,__ATOMIC_RELAXED)&bit)){ say("msh: back from %x\n",(u64)cmd); look_back(x[2],(u64)x); } } // how the driver reads what is made up for it below
     // fences of an older kernel (hvgr.h)
-    if((cmd==HVGR_WAIT||cmd==HVGR_FENCE)&&x[2]>=4096&&hvgr_on&&__atomic_load_n(&hvgr_alloc48,__ATOMIC_ACQUIRE)&&dev_hvgr(x[0])){ HvgrFence f; memcpy(&f,(const void*)x[2],32); HvgrFence1 g=hvgr_fence(f); r=sc(29,x[0],cmd==HVGR_WAIT?HVGR_WAIT1:cmd,(u64)&g); if(cmd==HVGR_FENCE&&!r)memcpy((void*)x[2],&g,4);
+    if((cmd==HVGR_WAIT||cmd==HVGR_FENCE)&&x[2]>=4096&&hvgr_on&&__atomic_load_n(&hvgr_alloc48,__ATOMIC_ACQUIRE)&&dev_hvgr(x[0])){ HvgrFence f; memcpy(&f,(const void*)x[2],32); HvgrFence1 g=hvgr_fence(f);
+      // For a picture that is still on the screen (fence.h): wait here, which is seldom needed, as there are more pictures than one; then a fence of this program's own GPU work, an old one, takes its place
+      if(cmd==HVGR_WAIT&&f.fd>=0&&dev_fence((u32)f.fd)){ const u64 ms=dev_fence_wait((u32)f.fd,200); const int e=__atomic_load_n(&old_fence,__ATOMIC_ACQUIRE); if(e>=0)g.fd=e; static u32 nw,late; static u64 most; const u32 c=__atomic_add_fetch(&nw,1,__ATOMIC_RELAXED); if(ms)__atomic_fetch_add(&late,1,__ATOMIC_RELAXED); if(ms>most)most=ms;
+        if(!(c&(c-1)))say("msh: hvgr waits for the screen prog=%s pid=%d: %d times, %d of them not at once, at most %d ms%s\n",prog?prog:"?",(u64)sc(N_getpid),(u64)c,(u64)late,most,e<0?" (NO FENCE TO GIVE)":""); }
+      r=sc(29,x[0],cmd==HVGR_WAIT?HVGR_WAIT1:cmd,(u64)&g); if(cmd==HVGR_FENCE&&!r){ memcpy((void*)x[2],&g,4); keep_fence(*(const int*)&g); }
       static u32 n[2],ne; if(__atomic_fetch_add(&n[cmd==HVGR_WAIT],1,__ATOMIC_RELAXED)<3||(r&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<12))say("msh: hvgr %s prog=%s pid=%d dev=%d token=%x file=%d = %d (%d)\n",cmd==HVGR_WAIT?"waits for a fence":"makes a fence",prog?prog:"?",(u64)sc(N_getpid),x[0],(u64)f.token,(i64)f.fd,r,cmd==HVGR_FENCE&&!r?(i64)*(const int*)&g:0l); return r; }
     if(cmd==0x40045402u&&hvgr_on){ static u32 n; const u32 c=__atomic_add_fetch(&n,1,__ATOMIC_RELAXED); if(!(c&(c-1))&&dev_hvgr(x[0]))say("msh: hvgr submit prog=%s pid=%d dev=%d queue=%d: %d so far\n",prog?prog:"?",(u64)sc(N_getpid),x[0],(u64)(x[2]>=4096?*(const u32*)x[2]:0),(u64)c); }
     if(cmd==0x40045405u&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0]))gpu_fault(*(const u32*)x[2]);
     if(cmd==HVGR_CONFIGURE&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ u32 c[12]; memcpy(c,(const void*)x[2],48); hvgr_configure(c); r=sc(29,x[0],x[1],(u64)c); }
     else if(cmd==0x40045402u&&x[2]>=4096&&hvgr_on&&gpu_rs()&&dev_hvgr(x[0])){ const u32 q=*(const u32*)x[2]; gpu_before(q); r=sc(29,x[0],x[1],x[2]); gpu_after(q); }
     else r=sc(29,x[0],x[1],x[2]);
+    if(r<0&&(cmd==SYNC_STATE||cmd==SYNC_MERGE)&&x[2]>=4096&&dev_fence_ioctl(x[0],cmd,x[2],r))return r;
+    if(cmd==HVGR_TRIGGER&&!r&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0]))keep_fence(*(const int*)x[2]);
     if(cmd==0x40085301u&&!r&&x[2]>=4096&&hvgr_on&&gpu_rs()&&dev_hvgr(x[0]))gpu_gone(*(const u64*)x[2]);
     if(cmd==0xc0285100u&&!r&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ u32 v[10]; memcpy(v,(const void*)x[2],40); const u32 f=hvgr_family(v[0]); __atomic_store_n(&hvgr_gpu,f,__ATOMIC_RELEASE); static u32 told;
       if(!__atomic_exchange_n(&told,1,__ATOMIC_RELAXED))say("msh: hvgr gpu prog=%s pid=%d id=%x version=%x family=%d driver=%d%s cores=%x mmu=%x threads=%x\n",prog?prog:"?",(u64)sc(N_getpid),(u64)v[0],(u64)v[1],(u64)f,(u64)hvgr_umd,hvgr_umd&&f&&!hvgr_fits()?" (DOES NOT FIT)":"",(u64)v[3],(u64)v[5],(u64)v[6]); }

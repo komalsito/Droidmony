@@ -65,7 +65,7 @@ for name, forms in english.items():
 # every text is used, and every one that the list of licences names is there
 code = ''.join(open(f, encoding='utf-8').read() for r in ('java', 'kotlin') for f in glob.glob(f'app/src/main/{r}/**/*.*', recursive=True))
 listed = set(re.findall(r'@(\w+)', ''.join(l for l in open('app/src/main/assets/licenses/list.txt', encoding='utf-8') if not l.startswith('#'))))
-used = set(re.findall(r'R\.(?:string|plurals)\.(\w+)', code)) | listed | set(re.findall(r'@string/(\w+)', open('app/src/main/AndroidManifest.xml', encoding='utf-8').read()))
+used = set(re.findall(r'R\.(?:string|plurals)\.(\w+)', code)) | listed | set(re.findall(r'@string/(\w+)', ''.join(open(f, encoding='utf-8').read() for f in ['app/src/main/AndroidManifest.xml'] + glob.glob(RES + 'xml/*.xml'))))
 for name in sorted(set(english) - used): wrong(base, name, 'is not used anywhere')
 for name in sorted(listed - set(english)): wrong('app/src/main/assets/licenses/list.txt', '@' + name, 'is not in values/strings.xml')
 

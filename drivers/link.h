@@ -1,5 +1,5 @@
 // Buffers come from the Android app (those that can be shown) or from the kernel's dma-buf heap;
-// fences are from a KGSL timeline or sync source (Adreno) or from a clock of our own (Mali, kbase.h), real sync files that the GPU and Android understand.
+// fences are from a KGSL timeline or sync source (Adreno) or from a clock of our own (Mali, kbase.h), real sync files that the GPU and Android understand; with a Maleoon they are eventfds, which the runtime passes off as such (runtime/fence.h).
 #pragma once
 #include "disp.h"
 #include "kbase.h"
@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -73,7 +74,9 @@ static int source_fd(Ctx&c,u64 seq){
   auto*p=(PendingFence*)malloc(sizeof(PendingFence));
   if(!p)return -1;
   SourceFence f={c.source_id,-1,{}};
-  if(ioctl(c.kgsl,_IOWR(9,0x42,SourceFence),&f)||f.fd<0){ free(p); return -1; }
+  if(c.hvgr)f.fd=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
+  else if(ioctl(c.kgsl,_IOWR(9,0x42,SourceFence),&f))f.fd=-1;
+  if(f.fd<0){ free(p); return -1; }
   fcntl(f.fd,F_SETFD,FD_CLOEXEC);
   *p={seq,f.fd,c.pending}; c.pending=p;
   return fcntl(f.fd,F_DUPFD_CLOEXEC,0);
@@ -83,6 +86,7 @@ static void source_done(Ctx&c){
   for(auto**at=&c.pending;*at;){
     auto*p=*at;
     if(p->seq>c.done){ at=&p->next; continue; }
+    if(c.hvgr){ u64 t=::now(); (void)!write(p->fd,&t,8); *at=p->next; close(p->fd); free(p); continue; } // what is written is when, and it is readable from then on
     SourceFence f={c.source_id,p->fd,{}};
     int r;
     do r=ioctl(c.kgsl,_IOWR(9,0x43,SourceFence),&f); while(r<0&&errno==EINTR);
@@ -91,8 +95,8 @@ static void source_done(Ctx&c){
   }
 }
 static int seq_fd(Ctx&c,u64 seq){
-  if(c.hvgr||__atomic_load_n(&c.done,__ATOMIC_ACQUIRE)>=seq)return -1;
-  if(c.mali.fd>=0||c.use_source){
+  if(__atomic_load_n(&c.done,__ATOMIC_ACQUIRE)>=seq)return -1;
+  if(c.mali.fd>=0||c.use_source||c.hvgr){
     Xl.lock();
     int fd=-1;
     if(seq>c.done)fd=c.mali.fd>=0?kb_fence(c.mali,seq):source_fd(c,seq);
@@ -106,7 +110,7 @@ static void seq_done(Ctx&c,u64 seq){
   bool on=seq>c.done;
   if(on)__atomic_store_n(&c.done,seq,__ATOMIC_RELEASE);
   if(on&&c.mali.fd>=0)kb_done(c.mali,seq);
-  if(c.use_source)source_done(c);
+  if(c.use_source||c.hvgr)source_done(c);
   Xl.unlock();
   if(on&&c.kgsl>=0&&c.tl){ KtVal v={seq,c.tl,0}; KtSignal s={(u64)&v,1,sizeof v}; ioctl(c.kgsl,_IOW(9,0x5B,KtSignal),&s); }
 }
