@@ -184,9 +184,10 @@ static i64 go(u64*x){ long nr=x[8]; if(__builtin_expect(gpu_watched!=0,0))gpu_lo
     if(cmd==HVGR_IMPORT&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ static u32 one,known,n,ne; u64 in[3]; memcpy(in,(const void*)x[2],24);
       r=__atomic_load_n(&one,__ATOMIC_ACQUIRE)?-EINVAL:sc(29,x[0],x[1],x[2]); if(r!=-EINVAL)return r;
       HvgrImport m; memcpy(&m,(const void*)x[2],88); u64 real=0; for(u32 i=0;i<m.count&&i<16;i++){ const i64 z=sc(N_lseek,(u64)m.fd[i],0,2); if(z<=0){ real=0; break; } real+=((u64)z+4095)>>12; }
+      u64 file=0; if(gpu_rs()&&m.count==1)if(const u64 at=import_again((u32)x[0],m.fd[0],in[0],in[1],file)){ m.attribute=at; m.pages=1; memcpy((void*)x[2],&m,88); return 0; }
       u32 k=__atomic_load_n(&known,__ATOMIC_RELAXED); r=hvgr_import(m,k,real,[&](u32 c,void*a){ return sc(29,x[0],c,(u64)a); });
       if(real&&real!=in[1]){ static u32 nr; if(__atomic_fetch_add(&nr,1,__ATOMIC_RELAXED)<6)say("msh: hvgr import: %x pages asked for, the buffer has %x\n",in[1],real); }
-      if(!r){ __atomic_store_n(&known,k,__ATOMIC_RELAXED); __atomic_store_n(&one,1,__ATOMIC_RELEASE); memcpy((void*)x[2],&m,88); gpu_got(9,in[0],m.attribute,in[1]); }
+      if(!r){ __atomic_store_n(&known,k,__ATOMIC_RELAXED); __atomic_store_n(&one,1,__ATOMIC_RELEASE); memcpy((void*)x[2],&m,88); gpu_got(9,in[0],m.attribute,in[1]); if(file)import_new((u32)x[0],file,in[0],in[1],m.attribute); }
       const u32 c=__atomic_add_fetch(&n,1,__ATOMIC_RELAXED); if(c<=12||!(c&(c-1))||(r&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<12))say("msh: hvgr import88->32 prog=%s pid=%d dev=%d in=%x,%x,%x = %d (%d) gva=%x: %d so far\n",prog?prog:"?",(u64)sc(N_getpid),x[0],in[0],in[1],in[2],r,(u64)k,r?0ul:m.attribute,(u64)c);
       return r; }
     if(hvgr_on&&(cmd==0xc080510au||cmd==0x4080510cu||cmd==0xc0405300u)&&x[2]>=4096&&eq(prog?prog:"","/system/bin/render_service")){ static u32 looked; const u32 bit=cmd==0xc080510au?1:cmd==0x4080510cu?2:4; if(!(__atomic_fetch_or(&looked,bit,__ATOMIC_RELAXED)&bit)){ say("msh: back from %x\n",(u64)cmd); look_back(x[2],(u64)x); } } // how the driver reads what is made up for it below
@@ -199,6 +200,7 @@ static i64 go(u64*x){ long nr=x[8]; if(__builtin_expect(gpu_watched!=0,0))gpu_lo
       static u32 n[2],ne; if(__atomic_fetch_add(&n[cmd==HVGR_WAIT],1,__ATOMIC_RELAXED)<3||(r&&__atomic_fetch_add(&ne,1,__ATOMIC_RELAXED)<12))say("msh: hvgr %s prog=%s pid=%d dev=%d token=%x file=%d = %d (%d)\n",cmd==HVGR_WAIT?"waits for a fence":"makes a fence",prog?prog:"?",(u64)sc(N_getpid),x[0],(u64)f.token,(i64)f.fd,r,cmd==HVGR_FENCE&&!r?(i64)*(const int*)&g:0l); return r; }
     if(cmd==0x40045402u&&hvgr_on){ static u32 n; const u32 c=__atomic_add_fetch(&n,1,__ATOMIC_RELAXED); if(!(c&(c-1))&&dev_hvgr(x[0]))say("msh: hvgr submit prog=%s pid=%d dev=%d queue=%d: %d so far\n",prog?prog:"?",(u64)sc(N_getpid),x[0],(u64)(x[2]>=4096?*(const u32*)x[2]:0),(u64)c); }
     if(cmd==0x40045405u&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0]))gpu_fault(*(const u32*)x[2]);
+    if(cmd==HVGR_FREE&&x[2]>=4096&&hvgr_on&&gpu_rs()&&dev_hvgr(x[0])&&import_kept((u32)x[0],*(const u64*)x[2]))return 0;
     if(cmd==HVGR_CONFIGURE&&x[2]>=4096&&hvgr_on&&dev_hvgr(x[0])){ u32 c[12]; memcpy(c,(const void*)x[2],48); hvgr_configure(c); r=sc(29,x[0],x[1],(u64)c); }
     else if(cmd==0x40045402u&&x[2]>=4096&&hvgr_on&&gpu_rs()&&dev_hvgr(x[0])){ const u32 q=*(const u32*)x[2]; gpu_before(q); r=sc(29,x[0],x[1],x[2]); gpu_after(q); }
     else r=sc(29,x[0],x[1],x[2]);
@@ -266,7 +268,7 @@ static i64 go(u64*x){ long nr=x[8]; if(__builtin_expect(gpu_watched!=0,0))gpu_lo
     if(g&&(pre(g,"/dev/")||pre(g,"/sys/fs/selinux/")||pre(g,"/proc/"))){ i64 r=dev_open(g,(int)x[2]); if(r!=-ENOENT)return r; } Path p1; if(int e=tr(g,p1,(x[2]&3)!=0))return e; i64 r=sc(56,x[0],(u64)p1.p,x[2],x[3]);
     if(r>=0&&g&&has(g,"/vulkan.hvgr_v"))hvgr_driver(g);
     if(r==-13&&(x[2]&3)&&g&&(eq(g,"/dev/ion")||pre(g,"/dev/dma_heap/"))){ r=sc(56,x[0],(u64)p1.p,x[2]&~3ul,x[3]); static u32 ni; if(__atomic_fetch_add(&ni,1,__ATOMIC_RELAXED)<20)say("msh: open %s (%s ro) prog=%s pid=%d = %d\n",g,p1.p,prog?prog:"?",(u64)sc(N_getpid),r); }
-    else if(g&&(pre(g,"/dev/hvgr")||pre(g,"/dev/dma_heap")||eq(g,"/dev/ion"))){ if(r>=0&&pre(g,"/dev/hvgr"))__atomic_store_n(&hvgr_seen,true,__ATOMIC_RELEASE); static u32 nh; if(__atomic_fetch_add(&nh,1,__ATOMIC_RELAXED)<32)say("msh: open %s (%s) prog=%s pid=%d fl=%x = %d\n",g,p1.p,prog?prog:"?",(u64)sc(N_getpid),x[2],r); }
+    else if(g&&(pre(g,"/dev/hvgr")||pre(g,"/dev/dma_heap")||eq(g,"/dev/ion"))){ if(r>=0&&pre(g,"/dev/hvgr")){ __atomic_store_n(&hvgr_seen,true,__ATOMIC_RELEASE); if(gpu_rs())import_forget((u32)r); } static u32 nh; if(__atomic_fetch_add(&nh,1,__ATOMIC_RELAXED)<32)say("msh: open %s (%s) prog=%s pid=%d fl=%x = %d\n",g,p1.p,prog?prog:"?",(u64)sc(N_getpid),x[2],r); }
     else if(g&&rs_trace(g)){ static u32 nr; if(__atomic_fetch_add(&nr,1,__ATOMIC_RELAXED)<200)say("msh: rs open %s = %d\n",g,r); }
     if(r>=0&&eq(p1.p,"/dev/ion")){ const bool unc=g&&pre(g,"/dev/dma_heap/")&&(eq(g+14,"system_uncached_heap")||eq(g+14,"system_uncached")||eq(g+14,"system-uncached")); dev_ion_mark((u64)r,unc); }
     return r; }

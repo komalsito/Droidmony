@@ -19,3 +19,4 @@ static inline u64 keep_mask(){ return (1ul<<30)|(pac_trap?(1ul<<3):0ul)|(rs_cras
 extern "C" i64 rt_sys(u64*x);                     // x[0..18] of the caller; the answer goes to x0
 int install_filter(); void install_sigsys(); void install_sigill(); void install_crash(); void look_back(u64 at,u64 sp); void lone_page(); bool kread(u64 ad,void*out,u64 n);
 bool gpu_rs(); u32 gpu_try(); void gpu_got(u32 kind,u64 attribute,u64 at,u64 pages); void gpu_gone(u64 at); void gpu_fault(u32 queue); void gpu_before(u32 queue); void gpu_after(u32 queue); extern u32 gpu_watched; void gpu_look(long nr,u64 a,u64 b); // gpulog.cc
+u64 import_again(u32 dev,int fd,u64 attribute,u64 pages,u64&file); void import_new(u32 dev,u64 file,u64 attribute,u64 pages,u64 at); bool import_kept(u32 dev,u64 at); void import_forget(u32 dev); // render.cc

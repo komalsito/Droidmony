@@ -32,4 +32,9 @@ int main(){
   // a queue's page as the driver of a Pura 80 Ultra fills it
   HvgrQueue q={}; q.number=4096; q.put=12; q.more[1]=1; assert((char*)&q.put-(char*)&q==0x14&&(char*)&q.priority-(char*)&q==0x1c&&(char*)&q.more[1]-(char*)&q==0x24);
   assert(hvgr_work(0x50010)&&hvgr_work(0x10400)&&hvgr_token(0x20070100)==7&&!hvgr_work(0x78072)&&!hvgr_work(0x84056)&&!hvgr_work(0x69056)&&!hvgr_work(0));
+  // the same buffer over and over: four times as asked, then one address for all, and the kernel hears of the release when the last user is gone
+  { static HvgrShelf<8> t; for(u64 i=0;i<4;i++){ assert(!t.again(18,77,0x30,0x13cf,4)); t.add(18,77,0x30,0x13cf,0x1000*(i+1)); } assert(t.again(18,77,0x30,0x13cf,4)==0x4000&&t.again(18,77,0x30,0x13cf,4)==0x4000);
+    assert(!t.again(17,77,0x30,0x13cf,4)&&!t.again(18,78,0x30,0x13cf,4)&&!t.again(18,77,0x33,0x13cf,4)&&!t.again(18,77,0x30,0x13ce,4)); // another device, buffer, use or size
+    assert(t.kept(18,0x4000)&&!t.kept(17,0x4000)&&t.kept(18,0x4000)&&!t.kept(18,0x4000)&&!t.kept(18,0x4000)); assert(!t.again(18,77,0x30,0x13cf,4)); t.add(18,77,0x30,0x13cf,0x5000); assert(t.top==4&&t.again(18,77,0x30,0x13cf,4)==0x5000);
+    for(u64 i=0;i<9;i++)t.add(17,5,1,1,0x100000+i); assert(t.top==8&&!t.kept(17,0x100008)&&!t.kept(17,0x100000)); t.forget(18); assert(!t.again(18,77,0x30,0x13cf,1)&&!t.kept(18,0x1000)&&t.again(17,5,1,1,3)); } // full: as if there were no table. Opened anew: nothing of before
   puts("hvgr: ok"); }

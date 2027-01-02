@@ -21,6 +21,16 @@ template<class F> long hvgr_import(HvgrImport&m,unsigned&known,unsigned long rea
     if(at){ unsigned long f=at; call(HVGR_FREE,(void*)&f); }
     if(r!=-22&&r!=-12)return r; }
   return r; }
+// One buffer that is imported over and over by the same open device. Every import takes its own room among the GPU's addresses, of which there are some 16 GB; if the program forgets to give them back (posts.h), a screen of 20 MB in each
+// frame has used that up in a quarter of a minute, and from then on nothing is drawn. So from the fifth time on the answer is the address the buffer already has, and the kernel is told of the release when the last user has gone.
+struct HvgrKept { unsigned long file,attribute,pages,at; unsigned dev,users; };
+template<unsigned N> struct HvgrShelf { HvgrKept e[N]; unsigned top;
+  /// The address to use again, or 0: bring it in
+  unsigned long again(unsigned dev,unsigned long file,unsigned long attribute,unsigned long pages,unsigned most){ unsigned n=0; HvgrKept*k=0; for(unsigned i=0;i<top;i++){ HvgrKept&q=e[i]; if(q.users&&q.dev==dev&&q.file==file&&q.attribute==attribute&&q.pages==pages){ n++; k=&q; } } if(n<most)return 0; k->users++; return k->at; }
+  void add(unsigned dev,unsigned long file,unsigned long attribute,unsigned long pages,unsigned long at){ unsigned i=0; while(i<top&&e[i].users)i++; if(i==N)return; e[i]={ file,attribute,pages,at,dev,1 }; if(i==top)top++; } // no room: it is as it was without this
+  /// It is given back: does somebody else still use it, so that the kernel must not hear of it?
+  bool kept(unsigned dev,unsigned long at){ for(unsigned i=0;i<top;i++)if(e[i].users&&e[i].dev==dev&&e[i].at==at)return --e[i].users>0; return false; }
+  void forget(unsigned dev){ for(unsigned i=0;i<top;i++)if(e[i].users&&e[i].dev==dev)e[i].users=0; } };
 // Waiting for a fence of somebody else, and a fence of one's own for somebody else: the newer driver has the file four bytes further on, and with it what follows. The first call has grown by that (0x40205483, before 0x40185483);
 // the second kept its size and so its number, and an older kernel takes the gap for the file
 struct HvgrFence { unsigned long at,value; unsigned token,gap; int fd; unsigned flag; }; static_assert(sizeof(HvgrFence)==32);
