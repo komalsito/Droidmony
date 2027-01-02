@@ -12,6 +12,8 @@ import java.util.zip.*
 object Journal {
     /** run/NAME: the kernel's log, init, the runtime, its helper, HarmonyOS (only while Settings.JOURNAL is on, and at an orderly end), Droidmony itself (kept when the start is over). */
     val files = listOf("kmsg", "init.log", "rt.log", "d.log", "hilog.log", "app.log")
+    /** What HUAWEI's GPU was given when it reported an error (runtime/gpulog.cc), for this start and the one before. "gpu.try" counts the render_services of a start and begins anew with each. */
+    private val gpu = (0..9).map { "gpu.$it" }
     const val KEEP = 8; private const val MOST = 16L shl 20; private const val REST = 2 shl 20 // a start that breaks down is tried again at once, three times
     fun folder(base: File, ago: Int) = if (ago == 0) File(base, "run") else File(base, "run/before.$ago")
     /** The earlier starts there are, by the time they ended; the latest first. */
@@ -21,6 +23,7 @@ object Journal {
     /** Before a start. */
     @JvmStatic fun turn(base: File) { try { val now = folder(base, 0); if (files.none { File(now, it).length() > 0 }) return; android(File(now, "app.log"))
         folder(base, KEEP).deleteRecursively(); for (i in KEEP - 1 downTo 1) folder(base, i).let { if (it.isDirectory) it.renameTo(folder(base, i + 1)) }; val to = folder(base, 1); to.mkdirs(); for (n in files) { val f = File(now, n); if (f.length() > REST) cut(f); if (f.exists()) f.renameTo(File(to, n)) }
+        for (n in gpu) { for (i in 2..KEEP) File(folder(base, i), n).delete(); val f = File(now, n); if (f.exists()) f.renameTo(File(to, n)) }; File(now, "gpu.try").delete()
     } catch (e: Exception) { android.util.Log.w("msh", "logs", e) } }
     /** Those that have grown too large keep their end. Everybody who writes to them appends. */
     @JvmStatic fun trim(base: File) { for (n in files) { val f = File(folder(base, 0), n); if (f.length() > MOST) try { cut(f) } catch (e: IOException) { android.util.Log.w("msh", "logs", e) } } }
@@ -41,5 +44,6 @@ object Journal {
         val t = File.createTempFile("log", null, c.cacheDir); try { android(t); put("now/app.log") { t.inputStream() }
             if (up) { Store.process(c, d.id, "hilog -x").let { p -> t.outputStream().use { o -> val w = Thread { try { p.inputStream.copyTo(o) } catch (e: IOException) { } }; w.start(); if (!p.waitFor(20, TimeUnit.SECONDS)) p.destroyForcibly(); w.join(1000) } }; put("now/hilog.txt") { t.inputStream() } } } finally { t.delete() }
         for (i in 0..KEEP) for (n in files) File(folder(base, i), n).let { if (it.length() > 0 && !(i == 0 && n == "app.log")) put((if (i == 0) "now" else "before.$i") + "/$n") { it.inputStream() } }
+        for (i in 0..1) for (n in gpu) File(folder(base, i), n).let { if (it.length() > 0) put((if (i == 0) "now" else "before.$i") + "/$n") { it.inputStream() } }
         for (f in crashes(base).take(100)) put("crashes/${f.name}") { f.inputStream() } } }
 }

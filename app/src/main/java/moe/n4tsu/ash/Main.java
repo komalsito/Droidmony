@@ -395,7 +395,7 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     String bs = "/sys_prod/variant/region_comm/china/resource/media/audio/animationsounds/bootSound.ogg"; int hdr = conf.on("hdr") && android.os.Build.VERSION.SDK_INT >= 34 ? 1 : 0;
     String log = conf.on(droidmony.Settings.JOURNAL) ? "" : "hilog.flowctrl.proc.on=true\nhilog.flowctrl.domain.on=true\nhilog.buffersize.global=131072\nhilog.buffersize.app=131072\nhilog.buffersize.core=131072\n";
     if (new File(root, "sys_prod/etc/param").isDirectory()) {
-      String params = droidmony.Graphics.INSTANCE.bootParameters(pc, new File("/dev/mali0").exists(),
+      String params = droidmony.Graphics.INSTANCE.bootParameters(pc, new File("/dev/mali0").exists(), Limits.INSTANCE.getHvgr(),
           Build.HARDWARE, Build.SOC_MODEL, Store.read(Store.parameters(this, id)));
       put(new File(root, "sys_prod/etc/param/msh.para"), "const.bootanimation.bootsound=15\npersist.graphic.bootsound.enabled=1\n" + (pc ? "" : "const.sys.radio.vendorlib.path=/vendor/lib64/libmsh_ril.z.so\n") + "const.graphics.rgba_1010108_supported=false\npersist.sys.graphic.hdrimage.enabled=" + hdr + "\npersist.sys.graphic.hdrvideo.enabled=" + hdr + "\n" + log + params);
     }

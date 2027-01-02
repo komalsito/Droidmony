@@ -16,3 +16,10 @@ template<class F> long hvgr_import(HvgrImport&m,unsigned&known,F call){
     r=call(HVGR_IMPORT1,(void*)&o); if(!r){ known=k; m.attribute=o.pages; m.pages=1; return 0; } // the old call's own answer: nothing, the program's address (none), the GPU's
     if(r!=-22&&r!=-12)return r; }
   return r; }
+// Setting up (0x40305101, hvgr_ioctl_para_drv_cfg, 12 words). Word 8 is the size of one common area for memory the GPU asks for while it draws. Older kernels make that area if it says 1 GB; the newer driver does not use the word any more and
+// hands over what lay on its stack (seen by running libmaleoon_v200.so with the stack filled before). Nothing else there is left open
+enum:unsigned{ HVGR_CONFIGURE=0x40305101u };
+static inline void hvgr_configure(unsigned*c){ if(c[8]!=1u<<30)c[8]=0; }
+// What each render_service of one start goes without, by gpu_try(): hints of the newer driver that an older kernel may read as something else (16 to 19 and 23: the cache beside the memory; 24 and 25, see above), and then the GPU's own cache (7).
+// Only what the GPU does is touched: memory is never made uncached for the processor, which can bring a device down (drivers/display/gralloc.cc)
+static inline unsigned long hvgr_less(unsigned t){ return t==1?0x38f0000ul:t==2?0x38f0080ul:0; }

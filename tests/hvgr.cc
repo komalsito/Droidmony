@@ -16,4 +16,8 @@ int main(){
   refused=~0x3fffful; known=0; calls=0; w[0]=0x3800033; memcpy(&m,w,88); assert(!hvgr_import(m,known,kernel)&&calls==3&&known==2&&seen.attribute==0x33);
   // what cannot be done leaves everything as it was
   refused=~0ul; known=0; memcpy(&m,w,88); assert(hvgr_import(m,known,kernel)==-12&&!memcmp(&m,w,88)&&known==0); refused=0; m.fd[0]=-1; calls=0; assert(hvgr_import(m,known,kernel)==-9&&calls==1); m.count=2; calls=0; assert(hvgr_import(m,known,kernel)==-22&&!calls); m.count=0; assert(hvgr_import(m,known,kernel)==-22);
+  // setting up: only what was left on the stack goes; an older driver's 1 GB stays
+  unsigned c[12]={ 0,0,0x8000000,0x3c,0x2000000,0,0x80000,0x80,0xa5a5a5a5,0x10,0x310509,7 },was[12]; memcpy(was,c,48); hvgr_configure(c); assert(c[8]==0); c[8]=was[8]; assert(!memcmp(c,was,48)); c[8]=1u<<30; hvgr_configure(c); assert(c[8]==1u<<30);
+  // what may be tried never takes a right to read, write or run away, and never touches how the processor caches (bits 0 to 6, 8, 10 to 12)
+  for(unsigned t=0;t<12;t++)assert(!(hvgr_less(t)&0x1d7ful)); assert(!hvgr_less(0)&&!hvgr_less(3)&&(0x30437&~hvgr_less(1))==0x437&&(0x800033&~hvgr_less(1))==0x33&&(0x4b7&~hvgr_less(2))==0x437);
   puts("hvgr: ok"); }

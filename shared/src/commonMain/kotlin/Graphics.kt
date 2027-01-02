@@ -7,12 +7,15 @@ object Graphics {
 
     /** On the Kirin 9000E's Mali-G78, DDGR leaves holes in glyphs and icons.
      * MateBook sets GpuApitype before msh.para is read. Use the firmware's
-     * Vulkan fallback switch instead, unless the user chose a renderer. */
-    fun bootParameters(pc: Boolean, mali: Boolean, hardware: String, soc: String, custom: String): String {
-        if (!pc || !mali) return custom
+     * Vulkan fallback switch instead, unless the user chose a renderer.
+     *
+     * The same on HUAWEI's own GPU (`maleoon`): there the driver is from a newer firmware than the kernel, and DDGR uses more of what
+     * only HUAWEI's GPUs have (object groups, data graphs) than the plain renderer does. */
+    fun bootParameters(pc: Boolean, mali: Boolean, maleoon: Boolean, hardware: String, soc: String, custom: String): String {
+        if (!pc || !mali && !maleoon) return custom
         // On the WGRR-W19, SOC_MODEL is just "kirin" but HARDWARE is "kirin9000E".
         fun kirin9000e(name: String) = name.trim().replace(" ", "").equals("kirin9000e", ignoreCase = true)
-        if (!kirin9000e(hardware) && !kirin9000e(soc)) return custom
+        if (!maleoon && !kirin9000e(hardware) && !kirin9000e(soc)) return custom
         if (Params.parse(custom).any { (key, _) -> key == DISABLE_DDGR || key == GPU_API }) return custom
         return "$DISABLE_DDGR=1\n$custom"
     }
